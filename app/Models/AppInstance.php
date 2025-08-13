@@ -1,0 +1,126 @@
+<?php
+
+namespace App\Models;
+
+use Illuminate\Database\Eloquent\Factories\HasFactory;
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Casts\Attribute;
+use Carbon\Carbon;
+
+class AppInstance extends Model
+{
+    use HasFactory;
+
+    protected $fillable = [
+        'app_id',
+        'app_name',
+        'external_url',
+        'internal_url',
+        'management_secret_key',
+        'status',
+        'description',
+        'server_info',
+        'last_ping_at',
+        'last_deploy_at',
+        'auto_deploy',
+        'is_active',
+    ];
+
+    protected $casts = [
+        'server_info' => 'array',
+        'last_ping_at' => 'datetime',
+        'last_deploy_at' => 'datetime',
+        'auto_deploy' => 'boolean',
+        'is_active' => 'boolean',
+    ];
+
+    /**
+     * Get the status color for display
+     */
+    public function getStatusColorAttribute(): string
+    {
+        return match($this->status) {
+            'running' => 'green',
+            'maintenance' => 'yellow',
+            'stopped' => 'red',
+            'error' => 'red',
+            default => 'gray'
+        };
+    }
+
+    /**
+     * Get the formatted last ping time
+     */
+    public function getLastPingFormatted(): string
+    {
+        if (!$this->last_ping_at) {
+            return 'Never';
+        }
+
+        return $this->last_ping_at->diffForHumans();
+    }
+
+    /**
+     * Get the formatted last deploy time
+     */
+    public function getLastDeployFormatted(): string
+    {
+        if (!$this->last_deploy_at) {
+            return 'Never deployed';
+        }
+
+        return $this->last_deploy_at->diffForHumans();
+    }
+
+    /**
+     * Check if the instance is online (pinged recently)
+     */
+    public function isOnline(): bool
+    {
+        if (!$this->last_ping_at) {
+            return false;
+        }
+
+        return $this->last_ping_at->diffInMinutes(now()) <= 5; // Consider online if pinged within 5 minutes
+    }
+
+    /**
+     * Update the last ping timestamp
+     */
+    public function updatePing(): void
+    {
+        $this->update(['last_ping_at' => now()]);
+    }
+
+    /**
+     * Update the deployment timestamp
+     */
+    public function updateDeploy(): void
+    {
+        $this->update(['last_deploy_at' => now()]);
+    }
+
+    /**
+     * Scope for active instances
+     */
+    public function scopeActive($query)
+    {
+        return $query->where('is_active', true);
+    }
+
+    /**
+     * Scope for online instances
+     */
+    public function scopeOnline($query)
+    {
+        return $query->where('last_ping_at', '>=', now()->subMinutes(5));
+    }
+
+    /**
+     * Scope for instances by status
+     */
+    public function scopeByStatus($query, string $status)
+    {
+        return $query->where('status', $status);
+    }
+}
