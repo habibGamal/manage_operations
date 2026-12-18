@@ -9,7 +9,7 @@ manage_operations over outbound HTTPS only. The binding contract is
 ```sh
 cd agent
 make test                  # go vet + go test
-make dist                  # dist/turbo-agent-0.2.0-linux-amd64 + .sha256 (older versions stay in dist/)
+make dist                  # dist/turbo-agent-0.3.0-linux-amd64 + .sha256 (older versions stay in dist/)
 ```
 
 `make dist` builds a static binary (`CGO_ENABLED=0 GOOS=linux GOARCH=amd64`, version injected with
@@ -18,13 +18,13 @@ make dist                  # dist/turbo-agent-0.2.0-linux-amd64 + .sha256 (older
 ## Install on a VM
 
 ```sh
-install -m 0755 turbo-agent-0.2.0-linux-amd64 /usr/local/bin/turbo-agent
+install -m 0755 turbo-agent-0.3.0-linux-amd64 /usr/local/bin/turbo-agent
 install -m 0755 openrc/turbo-agent /etc/init.d/turbo-agent
 rc-update add turbo-agent default
 rc-service turbo-agent start
 ```
 
-Needed on the VM: `git`, `php`, `curl`, `su` (busybox), and `mariadb-client` (`mariadb-admin ping`, and the `mariadb` client for backup).
+Needed on the VM: `git`, `php`, `curl`, `su` (busybox), and `mariadb-client` (`mariadb-admin ping`, the `mariadb` client and `mariadb-dump` for backup), plus `tar` and `gzip` (busybox is enough).
 On first start the agent reads `MANAGE_OPERATIONS_URL`, `APP_ID`, `MANAGEMENT_SECRET_KEY` from
 `/var/www/turbo_restaurant/larament/.env` and enrolls by itself; `turbo-agent enroll` does it once by hand.
 
@@ -36,13 +36,14 @@ outbox files), `version`.
 | What | Default | Flag | Env |
 | --- | --- | --- | --- |
 | Config (0600) | `/etc/turbo-agent/config.json` | `--config` | `TURBO_AGENT_CONFIG` |
-| State (seen.json, outbox/, status.json, backup-ledger.json, backup-tmp/) | `/var/lib/turbo-agent` | `--state-dir` | `TURBO_AGENT_STATE_DIR` |
+| State (seen.json, outbox/, status.json, backup-ledger.json, backup-tmp/, tmp/, restore-safety/) | `/var/lib/turbo-agent` | `--state-dir` | `TURBO_AGENT_STATE_DIR` |
 | POS repo | `/var/www/turbo_restaurant` | `--pos-dir` | `TURBO_AGENT_POS_DIR` |
 | Log (10 MB, 3 rotated files) | `/var/log/turbo-agent.log` | `--log` | `TURBO_AGENT_LOG` |
 | Binary watched for self-restart | `/usr/local/bin/turbo-agent` | `--binary` | `TURBO_AGENT_BIN` |
 | MariaDB include dir (`turbo-backup.cnf`) | `/etc/my.cnf.d` | `--mycnf-dir` | `TURBO_AGENT_MYCNF_DIR` |
 | `mariadb` client binary | `mariadb` (PATH) | `--mariadb-bin` | `TURBO_AGENT_MARIADB` |
 | Binlog directory (reading pieces, `log_bin` in the cnf) | from `@@log_bin_basename` (cnf: `/var/lib/mysql`) | `--binlog-dir` | `TURBO_AGENT_BINLOG_DIR` |
+| `mariadb-dump` binary (full copies, restore safety dump) | `mariadb-dump` (PATH) | `--mariadb-dump-bin` | `TURBO_AGENT_MARIADB_DUMP` |
 | MariaDB restart command (run with `/bin/sh -c`) | `rc-service mariadb restart` | `--db-restart-cmd` | `TURBO_AGENT_DB_RESTART` |
 
 `TURBO_AGENT_STDERR=0` stops the stderr copy of the log (the OpenRC script sets it). Flags beat env, env beats defaults.
@@ -103,6 +104,41 @@ directory of fake binlog files). The real-MariaDB test is opt-in (root, `mariadb
 TURBO_E2E_MARIADB=1 go test -count=1 -run TestE2ERealMariaDB -v ./...
 ```
 
+## Full copies and restore (protocol 8, v1.2, agent 0.3.0)
+
+Implemented in `backup_full.go` (copies, upload, schedule) and `backup_restore.go` (`backup.restore`).
+
+- **Settings**: `backup.enable` also takes `full_every_days` (default 7, 1..365) and `full_hour` (default 3, 0..23, VM local time); `GET /backup/head`
+  carries the same two fields and the agent follows the server. Stored in the ledger.
+- **When**: right after an epoch is `active` (the first full of the epoch), when the newest completed `db` copy of the epoch is older than
+  `full_every_days` at the first tick at or after `full_hour`, and on `backup.full_now {"kinds": ["db","files"]}` (default both). Always `db`, then `files`.
+  One full job runs at a time, in its own goroutine; piece cycles continue. MariaDB statements of cycles and dumps are serialised by a mutex.
+- **db copy**: `mariadb-dump --single-transaction --flush-logs --master-data=2 --gtid --routines --triggers --events --hex-blob --default-character-set=utf8mb4 <db>`
+  piped through gzip into `<state>/tmp/full-<id>.sql.gz` (no `--databases`). `CHANGE MASTER TO MASTER_LOG_FILE/POS` is read from the first 60 lines;
+  the `SET GLOBAL gtid_slave_pos` line is taken wherever it is (a real mariadb-dump prints it near the end of the file). Either missing = error, retried later.
+- **files copy**: `tar -czf ... -C <larament> storage/app storage/logs/shifts` (missing folders skipped; none = nothing to copy). A file that grows
+  while it is read (open shift log) is not an error.
+- **Upload**: `POST /backup/fulls`, `PUT .../chunks/{n}` (8 MiB, `X-Chunk-Sha256`), `POST .../complete`. Progress is in the ledger (`fulls_in_progress`);
+  after a restart or network error the agent asks `GET /backup/fulls/{id}` and sends only the missing chunks (a lost temp file means a new copy).
+  `wrong_epoch`, `bad_chunk_size`, `chunk_conflict` and `sha_mismatch` on complete drop the copy; the scheduler makes a new one after a back-off.
+  Confirmed copies go to the ledger `fulls` list (last 10); temp files are deleted after confirmation.
+- **Heartbeat**: `backup.db_name`, `last_full`, `next_full_at`, `full_upload` (kind, id, chunk, chunks, percent, kbps); the busy interval (5 s) applies while it uploads.
+- **backup.restore** `{restore_id, size, sha256}`: steps `backup`, `maintenance_on`, `download` (`Range` resume, size + SHA-256 check, bearer auth),
+  `safety_dump` (`restore-safety/<time>.sql.gz`, last 3 kept), `import` (drops all tables, views, routines and events of the database, then imports
+  with `SET SESSION sql_log_bin=0`), `maintenance_off` (always), `health`. A failed import is rolled back from the safety dump (step `rollback`) and reported `failed`.
+  On success the agent starts a new epoch (= command id) and holds all uploads (ledger `hold_epoch`) until the server stored the command's `finished`
+  event; then the first piece and the first full copy follow.
+- **Dump and views**: the dump has no `CREATE DATABASE`/`USE` and imports into any database name. Checked on MariaDB 10.11: views are written without the
+  schema name. Triggers, procedures and views keep the text as it was created, so objects created with `turbo_db.` inside their body would still point at `turbo_db`.
+
+### Tests
+
+`go test ./...` also covers: dump header parsing, chunk math, scheduling, ledger resume, and integration tests with a fake server for full uploads
+(chunks, resume after a dropped connection and after an agent restart, `sha_mismatch`, protocol errors), `backup.full_now` and `backup.restore`
+(happy path with `Range` resume, new epoch and upload hold, rollback after a failed import, wrong sha). The real-MariaDB test
+`TestE2ERealMariaDBFullCopyAndRestore` (same opt-in flag) dumps a database with a view, trigger, procedure and blob, imports it into another database name,
+restores it into the shop database and rolls back a broken restore file.
+
 ## Troubleshooting
 
 - `rc-service turbo-agent status`, `tail -f /var/log/turbo-agent.log`, `turbo-agent status`.
@@ -117,5 +153,7 @@ TURBO_E2E_MARIADB=1 go test -count=1 -run TestE2ERealMariaDB -v ./...
 - Unsent events (`turbo-agent status` shows outbox files): the server was unreachable; they are sent automatically when it returns.
 - Backup `needs_restart`: run `backup.apply_config` (restarts MariaDB) or deploy; `db_verify` fails when another file in `/etc/my.cnf.d` overrides the settings.
 - Backup `chain_mismatch`: the server's receipt differed from the agent's chain; start a new epoch with `backup.enable`.
+- Full copy fails with "mariadb-dump ...": check `mariadb-dump` is installed (`mariadb-client`) and root can use the socket; the error shows in `backup.last_error`.
+- Restore failed at `import`: the previous database is put back from `<state>/restore-safety/`; the newest files stay there for manual use.
 - Backup `error` "pieces missing, a new epoch is needed": the server needs pieces whose binlog files are gone; start a new epoch.
 - Command seen as "already executed": ids in `/var/lib/turbo-agent/seen.json`; do not edit it to re-run a command, queue a new one.

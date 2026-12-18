@@ -5,6 +5,7 @@ namespace App\Services\Agent;
 use App\Enums\CommandStatus;
 use App\Models\AgentCommand;
 use App\Models\AgentCommandEvent;
+use App\Services\Backup\RestoreManager;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 
@@ -69,6 +70,10 @@ class CommandEventIngestor
         if ($command->status !== $statusBefore) {
             if ($command->status === CommandStatus::Succeeded && $command->type === AgentCommand::TYPE_DEPLOY) {
                 $command->instance->updateDeploy();
+            }
+
+            if ($command->type === AgentCommand::TYPE_BACKUP_RESTORE && $command->status->isFinal()) {
+                app(RestoreManager::class)->commandFinished($command);
             }
 
             $this->broadcaster->commandStatus($command);

@@ -24,7 +24,7 @@ const shimFakeDBLib = `# shared helpers of the fake mariadb / rc-service shims
 D="$FAKE_DB"
 active() { [ -f "$D/state/active" ]; }
 newfile() {
-  n=$(cat "$D/state/cur"); n=$((n+1)); echo "$n" > "$D/state/cur"
+  n=$(cat "$D/state/cur"); n=$((n+1)); echo "$n" > "$D/state/cur.tmp"; mv "$D/state/cur.tmp" "$D/state/cur"
   f=$(printf 'binlog.%06d' "$n")
   printf 'HEADER %s\n' "$f" > "$D/binlogs/$f"
   echo "[0-1-$(cat "$D/state/seqno")]" > "$D/state/gtid.$f"
@@ -35,13 +35,23 @@ const shimMariadb = `#!/bin/sh
 # fake mariadb client: mariadb -N -B -e 'SQL'
 [ -n "$FAKE_DB" ] || { echo "mariadb: not installed" >&2; exit 127; }
 . "$(dirname "$0")/fakedb-lib.sh"
-q=""
+q=""; dbarg=""
 while [ $# -gt 0 ]; do
-  if [ "$1" = "-e" ]; then shift; q="$1"; fi
+  case "$1" in
+    -e) shift; q="$1";;
+    -*) ;;
+    *) dbarg="$1";;
+  esac
   shift
 done
 echo "$q" >> "$D/calls.log"
 if [ -f "$D/down" ]; then echo "ERROR 2002 (HY000): Can't connect to local server through socket '/run/mysqld/mysqld.sock' (2)" >&2; exit 1; fi
+if [ -z "$q" ]; then  # a script on stdin (restore): keep it
+  mkdir -p "$D/imports"; n=$(printf %03d "$(ls "$D/imports" | wc -l | tr -d ' ')")
+  cat > "$D/imports/$n.sql"; echo "$dbarg" > "$D/imports/$n.db"
+  if grep -q BROKEN "$D/imports/$n.sql"; then echo "ERROR 1064 (42000) at line 7: You have an error in your SQL syntax" >&2; exit 1; fi
+  exit 0
+fi
 need() { active || { echo "ERROR 1381 (HY000) at line 1: You are not using binary logging" >&2; exit 1; }; }
 case "$q" in
   "SELECT @@log_bin, @@binlog_format, @@sync_binlog")
@@ -67,6 +77,11 @@ case "$q" in
     need
     t=$(echo "$q" | sed "s/.*TO '\([^']*\)'.*/\1/")
     for f in $(ls "$D/binlogs" | sort); do [ "$f" = "$t" ] && break; rm -f "$D/binlogs/$f"; done ;;
+  "SELECT TABLE_NAME, TABLE_TYPE FROM information_schema.TABLES WHERE TABLE_SCHEMA = '"*)
+    printf 'orders\tBASE TABLE\nv_orders\tVIEW\n' ;;
+  "SELECT ROUTINE_TYPE, ROUTINE_NAME FROM information_schema.ROUTINES"*)
+    printf 'PROCEDURE\tp1\n' ;;
+  "SELECT EVENT_NAME FROM information_schema.EVENTS"*) ;;
   *) echo "unsupported query: $q" >&2; exit 1 ;;
 esac
 `
@@ -80,6 +95,31 @@ if [ "$1 $2" = "mariadb restart" ]; then
   echo "restarting mariadb"
   if [ -f "$D/mycnf/turbo-backup.cnf" ]; then touch "$D/state/active"; fi
   if active; then newfile; fi   # a start with the binary log on opens a new file
+fi
+`
+
+const shimDump = `#!/bin/sh
+# fake mariadb-dump: header like the real one (--master-data=2 --gtid), random body
+[ -n "$FAKE_DB" ] || { echo "mariadb-dump: not installed" >&2; exit 127; }
+. "$(dirname "$0")/fakedb-lib.sh"
+echo "mariadb-dump $*" >> "$D/calls.log"
+if [ -f "$D/dump_fail" ]; then echo "mariadb-dump: Got error: 1045: Access denied for user 'root'" >&2; exit 2; fi
+case "$*" in *--flush-logs*) active && newfile;; esac
+if [ ! -f "$D/dump_noheader" ]; then
+  echo "-- MariaDB dump 10.19  Distrib 11.4.5-MariaDB, for Linux (x86_64)"
+  echo "-- Host: localhost    Database: turbo_db"
+  echo "-- Server version	11.4.5-MariaDB-log"
+  echo "--"
+  echo "-- Position to start replication or point-in-time recovery from"
+  echo "--"
+  echo "-- CHANGE MASTER TO MASTER_LOG_FILE='$(printf 'binlog.%06d' "$(cat "$D/state/cur")")', MASTER_LOG_POS=389;"
+fi
+echo "CREATE TABLE orders (id int);"
+head -c "${FAKE_DUMP_BYTES:-6000}" /dev/urandom | base64
+# like the real one, the gtid position comes after the data
+if [ ! -f "$D/dump_noheader" ]; then
+  echo "-- Gtid position to go with a start the replication"
+  echo "-- SET GLOBAL gtid_slave_pos='0-1-$(cat "$D/state/seqno")';"
 fi
 `
 
@@ -184,6 +224,8 @@ type fakeBackup struct {
 	epoch    string
 	interval int
 	pieces   []srvPiece
+	fullDays int // head's full_every_days / full_hour when > 0
+	fullHour int
 
 	// fault injection
 	down             bool                // abort every backup connection
@@ -253,6 +295,9 @@ func (s *fakeBackup) head(w http.ResponseWriter, r *http.Request) {
 	}
 	h := map[string]any{"enabled": s.enabled, "epoch": epoch, "interval_minutes": s.interval,
 		"last_seq": len(s.pieces), "last_chain": "", "last_gtid_to": ""}
+	if s.fullDays > 0 {
+		h["full_every_days"], h["full_hour"] = s.fullDays, s.fullHour
+	}
 	if n := len(s.pieces); n > 0 {
 		h["last_chain"], h["last_gtid_to"] = s.pieces[n-1].chain, s.pieces[n-1].to
 	}
@@ -405,6 +450,7 @@ func newBkEnv(t *testing.T, tune func(a *Agent)) *bkEnv {
 		a.BackupStepTimeout = 3 * time.Second
 		a.DBVerifyTimeout = 2 * time.Second
 		a.DBVerifyDelay = 20 * time.Millisecond
+		a.FullOff = true // full copy tests turn it on
 		if tune != nil {
 			tune(a)
 		}

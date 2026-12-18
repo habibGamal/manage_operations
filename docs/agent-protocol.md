@@ -250,6 +250,11 @@ binlog_expire_logs_seconds = 1209600
   step `db_config` runs after `deploy_sh` and before `maintenance_off` (write file, restart, verify).
   When backup is off or already active, the step is `skipped`.
 
+Note: with `binlog_do_db`, row changes are filtered by the table's database, but DDL (`CREATE`,
+`ALTER`, views) is filtered by the session's default database. The POS always connects with
+`turbo_db` as its default database, so its migrations are logged; a DDL typed by hand without `USE
+turbo_db` is not.
+
 Verify = `SELECT @@log_bin, @@binlog_format, @@sync_binlog` returns `1`, `ROW`, `1`. The agent talks to
 MariaDB as root through the local socket with the `mariadb` client (`mariadb -N -B -e '...'`).
 
@@ -415,10 +420,12 @@ mariadb-dump --single-transaction --flush-logs --master-data=2 --gtid \
 (no `--databases`, so the file has no `CREATE DATABASE`/`USE` and can be imported into any database
 name). `--flush-logs` with `--master-data` switches to a new binlog file at the moment of the
 consistent snapshot, so the copy starts exactly at the beginning of a binlog file. The agent reads the
-first 60 lines of the dump for:
+dump while it is written for:
 
 - `-- CHANGE MASTER TO MASTER_LOG_FILE='binlog.000321', MASTER_LOG_POS=389;` → `binlog_file`, `binlog_pos`
-- `-- SET GLOBAL gtid_slave_pos='0-1-88301';` → `gtid_pos` (written as `[0-1-88301]`, `[]` when empty)
+- `-- SET GLOBAL gtid_slave_pos='0-1-88301';` → `gtid_pos` (written as `[0-1-88301]`, `[]` when empty).
+  The `CHANGE MASTER` line is in the first 60 lines; real `mariadb-dump` prints the `gtid_slave_pos` line
+  near the end of the file, so it is searched in the whole stream.
 
 A dump that fails or lacks these lines is an error (`last_error`, retried at the next cycle).
 

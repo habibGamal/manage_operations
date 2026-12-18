@@ -29,7 +29,7 @@ test('enabling backup sets the epoch to the command id and enables it at once', 
         ->assertRedirect()->assertSessionHas('success');
 
     $command = AgentCommand::where('type', 'backup.enable')->firstOrFail();
-    expect($command->args)->toBe(['interval_minutes' => 15])
+    expect($command->args)->toBe(['interval_minutes' => 15, 'full_every_days' => 7, 'full_hour' => 3])
         ->and($command->status)->toBe(CommandStatus::Queued)
         ->and($command->issued_by)->toBe($user->id);
 
@@ -51,7 +51,7 @@ test('the enable command is signed and delivered with its interval', function ()
     $payload = json_decode(base64_decode($envelope['payload']), true);
 
     expect($payload['type'])->toBe('backup.enable')
-        ->and($payload['args'])->toBe(['interval_minutes' => 30])
+        ->and($payload['args'])->toBe(['interval_minutes' => 30, 'full_every_days' => 7, 'full_hour' => 3])
         ->and($payload['id'])->toBe(BackupSetting::firstOrFail()->epoch);
 });
 

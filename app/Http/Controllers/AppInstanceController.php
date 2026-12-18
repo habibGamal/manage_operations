@@ -43,7 +43,7 @@ class AppInstanceController extends Controller
                 'description' => $instance->description,
                 'server_info' => $instance->server_info,
                 'agent' => $instance->agent?->summary(),
-                'backup' => $backups->summary($instance, $latestPieces->get($instance->id), true),
+                'backup' => $backups->summary($instance, $latestPieces->get($instance->id), true, false),
             ];
         });
 

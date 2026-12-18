@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"strings"
@@ -24,6 +25,8 @@ type CmdSpec struct {
 	AsUser string   // run as this user via su; empty = current user
 	Name   string
 	Args   []string
+	Stdin  io.Reader // optional: fed to the process
+	Stdout io.Writer // optional: receives raw stdout (no line splitting, no log events)
 }
 
 // Runner runs a process, streaming each output line to onLine. It returns the
@@ -67,6 +70,12 @@ func (ExecRunner) Run(ctx context.Context, spec CmdSpec, onLine func(stream, lin
 	so := &lineWriter{stream: "stdout", emit: onLine}
 	se := &lineWriter{stream: "stderr", emit: onLine}
 	cmd.Stdout, cmd.Stderr = so, se
+	if spec.Stdout != nil {
+		cmd.Stdout = spec.Stdout
+	}
+	if spec.Stdin != nil {
+		cmd.Stdin = spec.Stdin
+	}
 	err := cmd.Run()
 	so.Flush()
 	se.Flush()
