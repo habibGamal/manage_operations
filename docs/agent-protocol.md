@@ -211,8 +211,7 @@ OpenRC supervisor restarts it on the new binary.
 
 Continuous backup of the POS database `turbo_db` (the name comes from `DB_DATABASE` in the POS `.env`)
 by shipping MariaDB binary log files ("pieces"). Only this database is backed up; other databases on
-the VM are ignored. Full copies, restore and the shadow database come in the next step and are not part
-of v1.1.
+the VM are ignored. Full copies, restore and the shadow database are section 8 (v1.2).
 
 ### 7.1 Switching backup on and off
 
@@ -368,3 +367,186 @@ heartbeat (every 5 s).
 - Step `db_config` (7.2): after `deploy_sh`, before `maintenance_off`.
 - If the epoch started while the binary log was not active, `epoch_first_file` is set right after the
   restart that activates it (the agent runs `FLUSH BINARY LOGS` then).
+
+## 8. Full copies, files copy, shadow database and restore (protocol v1.2, agent 0.3.0)
+
+Pieces (section 7) only hold changes. To rebuild a database we also need a starting point: a **full
+copy** of `turbo_db`. With one full copy plus every piece after it, the server can rebuild the
+database at any moment between that copy and the last piece.
+
+### 8.1 New command args and commands
+
+`backup.enable` takes two more optional args (the server always sends them):
+
+```json
+{ "interval_minutes": 30, "full_every_days": 7, "full_hour": 3 }
+```
+
+`GET /backup/head` returns `full_every_days` and `full_hour` too; the agent follows the server's values.
+
+| type | args | what the agent does |
+| --- | --- | --- |
+| `backup.full_now` | `{"kinds": ["db", "files"]}` | Makes and uploads a full copy of each kind now (8.2, 8.3). Finishes `succeeded` when the dump is made and the upload has **started** (the message says so); the upload itself is tracked in the heartbeat |
+| `backup.restore` | see 8.8 | Replaces the shop database with a restore file built by the server |
+
+### 8.2 When the agent makes a full copy
+
+While backup is `active`:
+
+- right after a new epoch becomes `active` (the first full copy of the epoch, so the epoch can be
+  restored), and
+- when the last **completed** `db` full copy of this epoch is older than `full_every_days`, at the first
+  cycle that runs at or after `full_hour` o'clock (VM local time), and
+- on `backup.full_now`.
+
+Each time it makes both kinds: `db` then `files`. Only one full copy upload runs at a time. Piece cycles
+(section 7) keep running while a full copy uploads (the full copy runs in its own goroutine; MariaDB
+statements of both are serialised by a mutex; uploads may run at the same time).
+
+### 8.3 Making the copies
+
+`db`: in `/var/lib/turbo-agent/tmp/`:
+
+```
+mariadb-dump --single-transaction --flush-logs --master-data=2 --gtid \
+  --routines --triggers --events --hex-blob --default-character-set=utf8mb4 turbo_db | gzip > full-<id>.sql.gz
+```
+
+(no `--databases`, so the file has no `CREATE DATABASE`/`USE` and can be imported into any database
+name). `--flush-logs` with `--master-data` switches to a new binlog file at the moment of the
+consistent snapshot, so the copy starts exactly at the beginning of a binlog file. The agent reads the
+first 60 lines of the dump for:
+
+- `-- CHANGE MASTER TO MASTER_LOG_FILE='binlog.000321', MASTER_LOG_POS=389;` → `binlog_file`, `binlog_pos`
+- `-- SET GLOBAL gtid_slave_pos='0-1-88301';` → `gtid_pos` (written as `[0-1-88301]`, `[]` when empty)
+
+A dump that fails or lacks these lines is an error (`last_error`, retried at the next cycle).
+
+`files`: `tar -czf files-<id>.tar.gz -C /var/www/turbo_restaurant/larament storage/app storage/logs/shifts`
+(missing folders are skipped). `binlog_file`, `binlog_pos`, `gtid_pos` are empty for `files`.
+
+`sha256` = hex SHA-256 of the whole compressed file. `raw_size` = uncompressed size when known (0 for
+files). Temp files are deleted after the server confirms the copy (8.4), or when a new copy of the same
+kind starts.
+
+### 8.4 Upload in chunks (resumable)
+
+Chunk size 8 MiB (8388608 bytes). Chunks are numbered from 0; every chunk except the last is exactly
+the chunk size.
+
+1. `POST /backup/fulls`
+
+   ```json
+   { "epoch": "…", "kind": "db", "size": 83886080, "sha256": "…", "chunk_size": 8388608, "chunks": 10,
+     "raw_size": 452000000, "binlog_file": "binlog.000321", "binlog_pos": 389, "gtid_pos": "[0-1-88301]",
+     "made_at": "2026-12-18T01:00:03Z" }
+   ```
+
+   `made_at` = when the dump started (the snapshot moment). Server: wrong epoch → `409
+   {"error":"wrong_epoch"}`. Same `(epoch, kind, sha256)` already known → `200` with that copy (resume).
+   Otherwise `201`. Body in both cases: `{"id": "<uuid>", "status": "uploading"|"complete", "received_chunks": [0,1,2]}`.
+2. `PUT /backup/fulls/{id}/chunks/{n}` body = chunk bytes, header `X-Chunk-Sha256`. `422
+   {"error":"sha_mismatch"}`, `422 {"error":"bad_chunk_size"}`, `404` unknown copy / other instance,
+   `200 {"n": 3, "status": "stored"|"already_stored"}`. Chunks of different sizes or a second different
+   body for the same `n` → `409 {"error":"chunk_conflict"}`.
+3. `POST /backup/fulls/{id}/complete` → the server joins the chunks into one file and checks the whole
+   SHA-256. `200 {"id": "…", "status": "complete", "sha256": "…", "received_at": "…"}` (also when it was
+   already complete). Missing chunks → `409 {"error":"missing_chunks","missing":[4,7]}`. Whole sha
+   differs → `422 {"error":"sha_mismatch"}` and the copy becomes `failed` (the agent makes a new one at
+   the next chance).
+4. `GET /backup/fulls/{id}` → `{"id","kind","status","received_chunks":[…]}`.
+
+The agent keeps `{id, kind, path, sha256, chunks_sent}` in its ledger (`fulls_in_progress`). After a
+restart or a network error it calls `GET /backup/fulls/{id}` and sends only missing chunks. When the
+temp file is gone it starts a new copy. Chunk retries use the same backoff as pieces. Confirmed copies
+go to the ledger `fulls` list (keep the last 10).
+
+Server storage: chunks in `{backup_root}/{app_id}/{epoch}/fulls/{id}/chunks/`, the joined file at
+`{backup_root}/{app_id}/{epoch}/fulls/{made_at:Ymd-His}-{kind}-{id}.{sql.gz|tar.gz}`; chunk folder
+deleted after joining. An `uploading` copy with no new chunk for 48 h is deleted by `backup:prune`.
+
+### 8.5 Heartbeat additions
+
+```json
+"backup": {
+  "…": "fields of 7.8",
+  "db_name": "turbo_db",
+  "last_full": { "kind": "db", "id": "…", "made_at": "…", "size": 83886080 },
+  "next_full_at": "2026-12-25T01:00:00Z",
+  "full_upload": { "kind": "db", "id": "…", "chunk": 4, "chunks": 10, "percent": 40, "kbps": 300 }
+}
+```
+
+`full_upload` is null when no full copy is uploading. While it uploads the agent sends the busy
+heartbeat (every 5 s).
+
+### 8.6 Retention (server, `php artisan backup:prune`, daily)
+
+Per instance: keep the newest **4 complete `db` copies** (over all epochs) and the newest 4 complete
+`files` copies. Delete older copies (rows and files). Then delete pieces that no kept `db` copy needs:
+every piece of an epoch with no kept `db` copy, and in an epoch that has one, the pieces whose
+`binlog_file` sorts before the oldest kept copy's `binlog_file` in that epoch. Never delete a piece of
+the current epoch newer than its oldest kept copy, and never delete anything while the instance has
+fewer than one complete `db` copy. Restore files (8.7) older than 3 days are deleted.
+
+### 8.7 Shadow database (server)
+
+A live copy of each shop's database on the VPS MariaDB, named `shadow_{app_id}` (app_id lower-cased,
+non `[a-z0-9_]` → `_`). Settings in `config/agent.php` `shadow` (env `SHADOW_DB_HOST`, `SHADOW_DB_PORT`,
+`SHADOW_DB_SOCKET`, `SHADOW_DB_USERNAME`, `SHADOW_DB_PASSWORD`, `BACKUP_MARIADB_BIN`,
+`BACKUP_MARIADB_BINLOG_BIN`). When `SHADOW_DB_USERNAME` is empty the shadow feature is off and the page
+says so. The user needs `ALL` on `` `shadow\_%`.* `` plus `BINLOG REPLAY` and `SUPER` (to replay
+`BINLOG` statements and skip writing them to the VPS binlog).
+
+Jobs (queue `backup`, one at a time per instance via a cache lock):
+
+- **Rebuild** (after a `db` copy completes, or the «إعادة بناء» button): drop and create the database,
+  import the newest complete `db` copy (`gzip -dc file | mariadb … shadow_x`, with `SET SESSION
+  sql_log_bin=0` first), set `base_full_id`, `next_piece` = the first piece of that copy's epoch whose
+  `binlog_file` = the copy's `binlog_file`. Then run Apply.
+- **Apply** (after each stored piece, and after a rebuild): for each stored piece from `next_piece` on,
+  in seq order: decompress to a temp file, `mariadb-binlog --rewrite-db='turbo_db->shadow_x'
+  [--start-position=<binlog_pos> only for the copy's own first file] <file> | mariadb shadow_x` (with
+  `sql_log_bin=0`). On success advance `applied_seq`, `applied_gtid` (= piece `gtid_to`), `applied_at`.
+  On error: state `error`, the error text saved, stop (the next Apply retries from the same piece).
+  The source database name is the `db_name` of the last heartbeat (default `turbo_db`).
+
+Shadow state per instance: `off` · `building` · `in_sync` (applied the last stored piece) · `behind`
+(pieces waiting) · `error`. Stored on `backup_settings` (or a `backup_shadows` table) and broadcast with
+`BackupStatusUpdated`. The nightly comparison with the shop is step 4, not v1.2.
+
+### 8.8 Restore
+
+**Restore file (server).** The user picks a target time (any moment between the oldest kept `db` copy's
+`made_at` and the last stored piece) or «آخر نسخة». A job builds
+`{backup_root}/{app_id}/restores/{id}.sql.gz`:
+
+1. the newest complete `db` copy with `made_at` ≤ target (same epoch as the pieces used),
+2. then for each piece of that epoch from the copy's `binlog_file` on, `mariadb-binlog
+   [--start-position=<binlog_pos> for the first file] --stop-datetime='<target in Africa/Cairo>'` (run
+   with `TZ=Africa/Cairo`), appended in order, stopping after the first piece whose file time is after
+   the target.
+
+Header comment at the top: shop, target time, copy id, pieces used. The file imports with
+`gzip -dc file | mariadb turbo_db`. Rows in `backup_restores`: id, instance, target_at, full id, last
+seq, size, sha256, status (`building` · `ready` · `failed` · `sent` · `restored`), error, created_by.
+Download from the page (signed-in users only). The `files` copy is downloaded as it is.
+
+**Restore to the shop** (`backup.restore`, only from a `ready` restore; the page asks the user to type
+the shop name):
+
+```json
+{ "restore_id": "…", "size": 123456, "sha256": "…" }
+```
+
+Agent steps (each a step event): `backup` (7.9, so nothing is lost) · `maintenance_on` · `download`
+(`GET /backup/restores/{id}/download`, agent auth, `Range` resume, sha check) · `safety_dump` (a full
+`mariadb-dump` of the current database to `/var/lib/turbo-agent/restore-safety/<time>.sql.gz`, keep
+the last 3) · `import` (drop every table and view of the database, then import with `SET SESSION
+sql_log_bin=0`) · `maintenance_off` (always) · `health`. After a successful import the agent starts a
+**new epoch** by itself (same as `backup.enable` with the current settings, epoch = this command id),
+because the old pieces no longer match the database; the server, on `finished succeeded`, sets the
+instance's current epoch to the command id too and marks the restore `restored`. The agent uploads
+nothing in the new epoch until the server has stored its `finished` event (so the server already knows
+the new epoch); its first piece and first full copy follow right after. On failure after
+`import` started, the agent imports the safety dump back and reports `failed`.
