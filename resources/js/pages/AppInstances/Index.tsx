@@ -1,4 +1,5 @@
-import { Head } from '@inertiajs/react';
+import { Head, Link } from '@inertiajs/react';
+import { useEcho } from '@laravel/echo-react';
 import { useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -10,6 +11,10 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { Switch } from '@/components/ui/switch';
+import { Checkbox } from '@/components/ui/checkbox';
+import { AgentBadge } from '@/components/agent/status-badges';
+import { useFlashToasts } from '@/hooks/use-flash-toasts';
+import type { AgentStatusPayload, AgentSummary } from '@/types/agent';
 import { AlertCircle, CheckCircle, Clock, MoreHorizontal, Play, Square, RefreshCw, Plus, Terminal } from 'lucide-react';
 import { useForm, router } from '@inertiajs/react';
 import { toast } from 'sonner';
@@ -30,6 +35,7 @@ interface AppInstance {
     auto_deploy: boolean;
     description?: string;
     server_info?: Record<string, unknown>;
+    agent: AgentSummary | null;
 }
 
 interface IndexProps {
@@ -42,6 +48,36 @@ export default function Index({ instances }: IndexProps) {
     const [showEditDialog, setShowEditDialog] = useState(false);
     const [showCustomScriptDialog, setShowCustomScriptDialog] = useState(false);
     const [isLoading, setIsLoading] = useState<{ [key: number]: boolean }>({});
+    const [selected, setSelected] = useState<number[]>([]);
+    const [agentOverrides, setAgentOverrides] = useState<Record<number, AgentSummary>>({});
+
+    useFlashToasts();
+
+    // Live agent presence for every shop (private channel `operations`).
+    useEcho<AgentStatusPayload>('operations', '.AgentStatusUpdated', (payload) => {
+        setAgentOverrides((prev) => ({ ...prev, [payload.instance_id]: payload.agent }));
+    }, []);
+
+    const agentOf = (instance: AppInstance): AgentSummary | null => agentOverrides[instance.id] ?? instance.agent;
+
+    const selectable = instances.filter((i) => agentOf(i));
+    const allSelected = selectable.length > 0 && selectable.every((i) => selected.includes(i.id));
+
+    const toggleOne = (id: number, checked: boolean) =>
+        setSelected((prev) => (checked ? [...new Set([...prev, id])] : prev.filter((x) => x !== id)));
+
+    const toggleAll = (checked: boolean) => setSelected(checked ? selectable.map((i) => i.id) : []);
+
+    const deployViaAgent = (instance: AppInstance) => {
+        router.post(route('app-instances.agent-commands.store', instance.id), { type: 'deploy' });
+    };
+
+    const deploySelected = () => {
+        if (selected.length === 0) return;
+        if (!confirm(`سيتم تحديث ${selected.length} من المتاجر. هل تريد المتابعة؟`)) return;
+
+        router.post(route('agent-commands.bulk-deploy'), { ids: selected });
+    };
 
     const { data, setData, post, put, delete: destroy, processing, errors, reset } = useForm({
         app_name: '',
@@ -49,8 +85,8 @@ export default function Index({ instances }: IndexProps) {
         internal_url: '',
         management_secret_key: '',
         description: '',
-        auto_deploy: false,
-        is_active: true,
+        auto_deploy: false as boolean,
+        is_active: true as boolean,
     });
 
     const { data: createData, setData: setCreateData, post: postCreate, processing: createProcessing, errors: createErrors, reset: resetCreate } = useForm({
@@ -60,7 +96,7 @@ export default function Index({ instances }: IndexProps) {
         internal_url: '',
         management_secret_key: '',
         description: '',
-        auto_deploy: false,
+        auto_deploy: false as boolean,
     });
 
     const { data: scriptData, setData: setScriptData, post: postScript, processing: scriptProcessing, errors: scriptErrors, reset: resetScript } = useForm({
@@ -209,6 +245,11 @@ export default function Index({ instances }: IndexProps) {
                         </p>
                     </div>
 
+                    <div className="flex items-center gap-2">
+                    <Button variant="outline" onClick={deploySelected} disabled={selected.length === 0}>
+                        <RefreshCw className="h-4 w-4 mr-2" />
+                        تحديث المحدد{selected.length > 0 ? ` (${selected.length})` : ''}
+                    </Button>
                     <Dialog open={showCreateDialog} onOpenChange={setShowCreateDialog}>
                         <DialogTrigger asChild>
                             <Button>
@@ -299,6 +340,7 @@ export default function Index({ instances }: IndexProps) {
                             </div>
                         </DialogContent>
                     </Dialog>
+                    </div>
                 </div>
 
                 <Card>
@@ -312,6 +354,15 @@ export default function Index({ instances }: IndexProps) {
                         <Table>
                             <TableHeader>
                                 <TableRow>
+                                    <TableHead className="w-10">
+                                        <Checkbox
+                                            checked={allSelected}
+                                            onCheckedChange={(checked) => toggleAll(checked === true)}
+                                            disabled={selectable.length === 0}
+                                            aria-label="تحديد الكل"
+                                        />
+                                    </TableHead>
+                                    <TableHead>الوكيل</TableHead>
                                     <TableHead>الحالة</TableHead>
                                     <TableHead>النسخة</TableHead>
                                     <TableHead>الرابط</TableHead>
@@ -325,6 +376,17 @@ export default function Index({ instances }: IndexProps) {
                                 {instances.map((instance) => (
                                     <TableRow key={instance.id}>
                                         <TableCell>
+                                            <Checkbox
+                                                checked={selected.includes(instance.id)}
+                                                onCheckedChange={(checked) => toggleOne(instance.id, checked === true)}
+                                                disabled={!agentOf(instance)}
+                                                aria-label={`تحديد ${instance.app_name}`}
+                                            />
+                                        </TableCell>
+                                        <TableCell>
+                                            <AgentBadge agent={agentOf(instance)} />
+                                        </TableCell>
+                                        <TableCell>
                                             <div className="flex items-center space-x-2">
                                                 {getStatusIcon(instance.status, instance.is_online)}
                                                 <Badge variant={instance.status === 'running' ? 'default' : 'secondary'}>
@@ -336,7 +398,9 @@ export default function Index({ instances }: IndexProps) {
                                         </TableCell>
                                         <TableCell>
                                             <div>
-                                                <div className="font-medium">{instance.app_name}</div>
+                                                <Link href={route('app-instances.show', instance.id)} className="font-medium hover:underline">
+                                                    {instance.app_name}
+                                                </Link>
                                                 <div className="text-sm text-muted-foreground">{instance.app_id}</div>
                                             </div>
                                         </TableCell>
@@ -371,6 +435,23 @@ export default function Index({ instances }: IndexProps) {
                                             </div>
                                         </TableCell>
                                         <TableCell className="text-right">
+                                            <div className="flex items-center justify-end gap-2">
+                                            {agentOf(instance) ? (
+                                                <Button size="sm" onClick={() => deployViaAgent(instance)}>
+                                                    <RefreshCw className="h-4 w-4 mr-2" />
+                                                    تحديث
+                                                </Button>
+                                            ) : (
+                                                <Button
+                                                    size="sm"
+                                                    variant="outline"
+                                                    onClick={() => handleAction(instance, 'deploy')}
+                                                    disabled={isLoading[instance.id]}
+                                                >
+                                                    <RefreshCw className="h-4 w-4 mr-2" />
+                                                    تحديث (الطريقة القديمة)
+                                                </Button>
+                                            )}
                                             <DropdownMenu>
                                                 <DropdownMenuTrigger asChild>
                                                     <Button variant="ghost" className="h-8 w-8 p-0">
@@ -384,13 +465,6 @@ export default function Index({ instances }: IndexProps) {
                                                     >
                                                         <RefreshCw className="h-4 w-4 mr-2" />
                                                         تحديث الحالة
-                                                    </DropdownMenuItem>
-                                                    <DropdownMenuItem
-                                                        onClick={() => handleAction(instance, 'deploy')}
-                                                        disabled={isLoading[instance.id]}
-                                                    >
-                                                        <RefreshCw className="h-4 w-4 mr-2" />
-                                                        نشر
                                                     </DropdownMenuItem>
                                                     {instance.status === 'running' ? (
                                                         <DropdownMenuItem
@@ -424,6 +498,7 @@ export default function Index({ instances }: IndexProps) {
                                                     </DropdownMenuItem>
                                                 </DropdownMenuContent>
                                             </DropdownMenu>
+                                            </div>
                                         </TableCell>
                                     </TableRow>
                                 ))}

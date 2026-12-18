@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Controllers\AgentCommandController;
 use App\Http\Controllers\AppInstanceController;
 use Illuminate\Support\Facades\Route;
 use Inertia\Inertia;
@@ -25,8 +26,18 @@ Route::middleware(['auth', 'verified'])->group(function () {
         Route::post('/{instance}/stop', [AppInstanceController::class, 'stop'])->name('stop');
         Route::post('/{instance}/start', [AppInstanceController::class, 'start'])->name('start');
         Route::post('/{instance}/custom-script', [AppInstanceController::class, 'executeCustomScript'])->name('custom-script');
+        Route::get('/{instance}', [AppInstanceController::class, 'show'])->name('show');
+
+        // Agent (turbo-agent) commands with live output
+        Route::post('/{instance}/agent-commands', [AgentCommandController::class, 'store'])->name('agent-commands.store');
+        Route::get('/{instance}/commands/{command}', [AgentCommandController::class, 'show'])->name('commands.show');
+        Route::get('/{instance}/commands/{command}/events', [AgentCommandController::class, 'events'])->name('commands.events');
+
         Route::get('/{instance}/status', [AppInstanceController::class, 'status'])->name('status');
     });
+
+    Route::post('agent-commands/bulk-deploy', [AgentCommandController::class, 'bulkDeploy'])->name('agent-commands.bulk-deploy');
+    Route::get('agent-commands/bulk', [AgentCommandController::class, 'bulk'])->name('agent-commands.bulk');
 });
 
 require __DIR__.'/settings.php';
