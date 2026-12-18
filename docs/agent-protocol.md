@@ -358,3 +358,13 @@ confirmed is older than 10 days, the heartbeat `last_error` warns about it.
 
 `current_upload` is null when nothing is uploading. While uploading, the agent sends the busy
 heartbeat (every 5 s).
+
+### 7.9 Deploy integration
+
+- Step `backup` (section 5, step 1): when backup is `active`, run 7.4 and wait up to 120 s for receipts.
+  `done` when all pieces are confirmed, `failed` otherwise. A failed `backup` step does **not** stop the
+  update and does not make it `failed`; the `finished.message` mentions it. When backup is not active the
+  step is `skipped`.
+- Step `db_config` (7.2): after `deploy_sh`, before `maintenance_off`.
+- If the epoch started while the binary log was not active, `epoch_first_file` is set right after the
+  restart that activates it (the agent runs `FLUSH BINARY LOGS` then).
