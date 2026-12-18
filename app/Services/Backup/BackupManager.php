@@ -25,14 +25,18 @@ class BackupManager
     public function enable(AppInstance $instance, int $intervalMinutes, ?User $by = null): AgentCommand
     {
         $existing = $this->dispatcher->activeCommand($instance, AgentCommand::TYPE_BACKUP_ENABLE);
+        $fullEveryDays = BackupSetting::DEFAULT_FULL_EVERY_DAYS;
+        $fullHour = BackupSetting::DEFAULT_FULL_HOUR;
 
         if ($existing && ($existing->args['interval_minutes'] ?? null) === $intervalMinutes) {
             return $existing;
         }
 
-        $command = DB::transaction(function () use ($instance, $intervalMinutes, $by) {
+        $command = DB::transaction(function () use ($instance, $intervalMinutes, $by, $fullEveryDays, $fullHour) {
             $command = $this->dispatcher->dispatch($instance, AgentCommand::TYPE_BACKUP_ENABLE, $by, [
                 'interval_minutes' => $intervalMinutes,
+                'full_every_days' => $fullEveryDays,
+                'full_hour' => $fullHour,
             ]);
 
             BackupSetting::updateOrCreate(
@@ -40,6 +44,8 @@ class BackupManager
                 [
                     'enabled' => true,
                     'interval_minutes' => $intervalMinutes,
+                    'full_every_days' => $fullEveryDays,
+                    'full_hour' => $fullHour,
                     'epoch' => $command->id,
                     'enabled_at' => now(),
                     'enabled_by' => $by?->id,
@@ -71,6 +77,13 @@ class BackupManager
     {
         return $this->dispatcher->activeCommand($instance, AgentCommand::TYPE_BACKUP_NOW)
             ?? $this->dispatcher->dispatch($instance, AgentCommand::TYPE_BACKUP_NOW, $by);
+    }
+
+    /** Make a db and a files full copy now (protocol 8.1). */
+    public function fullNow(AppInstance $instance, ?User $by = null): AgentCommand
+    {
+        return $this->dispatcher->activeCommand($instance, AgentCommand::TYPE_BACKUP_FULL_NOW)
+            ?? $this->dispatcher->dispatch($instance, AgentCommand::TYPE_BACKUP_FULL_NOW, $by, ['kinds' => ['db', 'files']]);
     }
 
     /** Write the MariaDB settings and restart the database now. */

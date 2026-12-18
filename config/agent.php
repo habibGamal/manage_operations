@@ -19,4 +19,21 @@ return [
     'backup_root' => env('AGENT_BACKUP_ROOT', storage_path('app/private/backups')),
     // Largest accepted compressed piece (MB). Bigger uploads are refused with 413.
     'backup_max_piece_mb' => (int) env('AGENT_BACKUP_MAX_PIECE_MB', 256),
+
+    // Largest accepted full copy (MB) and chunk (MiB). Chunks are 8 MiB in protocol 8.4.
+    'backup_max_full_mb' => (int) env('AGENT_BACKUP_MAX_FULL_MB', 51200),
+    'backup_max_chunk_mb' => (int) env('AGENT_BACKUP_MAX_CHUNK_MB', 16),
+
+    // Shadow database on the VPS MariaDB (protocol 8.7). Off while `username` is empty.
+    'shadow' => [
+        'host' => env('SHADOW_DB_HOST', '127.0.0.1'),
+        'port' => (int) env('SHADOW_DB_PORT', 3306),
+        'socket' => env('SHADOW_DB_SOCKET'),
+        'username' => env('SHADOW_DB_USERNAME'),
+        'password' => env('SHADOW_DB_PASSWORD'),
+        'mariadb_bin' => env('BACKUP_MARIADB_BIN', 'mariadb'),
+        'mariadb_binlog_bin' => env('BACKUP_MARIADB_BINLOG_BIN', 'mariadb-binlog'),
+        // Seconds a single import / replay may run.
+        'timeout' => (int) env('SHADOW_TIMEOUT_SECONDS', 7200),
+    ],
 ];

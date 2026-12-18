@@ -37,6 +37,12 @@ Route::middleware(['auth', 'verified'])->group(function () {
         Route::post('/{instance}/backup/disable', [BackupController::class, 'disable'])->name('backup.disable');
         Route::post('/{instance}/backup/now', [BackupController::class, 'now'])->name('backup.now');
         Route::post('/{instance}/backup/apply-config', [BackupController::class, 'applyConfig'])->name('backup.apply-config');
+        Route::post('/{instance}/backup/full-now', [BackupController::class, 'fullNow'])->name('backup.full-now');
+        Route::post('/{instance}/backup/shadow/rebuild', [BackupController::class, 'rebuildShadow'])->name('backup.shadow.rebuild');
+        Route::post('/{instance}/backup/restores', [BackupController::class, 'createRestore'])->name('backup.restores.store');
+        Route::post('/{instance}/backup/restores/{restore}/send', [BackupController::class, 'sendRestore'])->name('backup.restores.send');
+        Route::get('/{instance}/backup/restores/{restore}/download', [BackupController::class, 'downloadRestore'])->name('backup.restores.download');
+        Route::get('/{instance}/backup/fulls/{full}/download', [BackupController::class, 'downloadFull'])->name('backup.fulls.download');
         Route::get('/{instance}/commands/{command}/events', [AgentCommandController::class, 'events'])->name('commands.events');
 
         Route::get('/{instance}/status', [AppInstanceController::class, 'status'])->name('status');

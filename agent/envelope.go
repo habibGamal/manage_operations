@@ -38,6 +38,7 @@ func (e *RejectError) Error() string { return e.Reason }
 var knownTypes = map[string]bool{
 	"deploy": true, "ping": true,
 	"backup.enable": true, "backup.disable": true, "backup.now": true, "backup.apply_config": true,
+	"backup.full_now": true, "backup.restore": true,
 }
 
 // VerifyEnvelope applies the contract's validation, in order: signature,

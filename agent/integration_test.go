@@ -38,14 +38,22 @@ type fakeOps struct {
 	failEvents  int // first N event posts answer 503 after storing nothing
 	revokeAfter int // when >0: after N heartbeats with the current key, rotate the key
 	bk          *fakeBackup
+	fl          *fakeFulls
+	onFinishing func(id string) // before the answer of the batch that holds `finished`
 }
 
 func newFakeOps(t *testing.T) *fakeOps {
 	f := &fakeOps{t: t, s: newSigner(t), secret: "s3cret", events: map[string]map[int]Event{}, order: map[string][]int{}}
 	mux := http.NewServeMux()
 	f.bk = newFakeBackup()
+	f.fl = newFakeFulls(f.bk)
 	mux.HandleFunc("GET /api/agent/v1/backup/head", f.auth(f.bk.head))
 	mux.HandleFunc("PUT /api/agent/v1/backup/pieces/{seq}", f.auth(f.bk.put))
+	mux.HandleFunc("POST /api/agent/v1/backup/fulls", f.auth(f.fl.post))
+	mux.HandleFunc("GET /api/agent/v1/backup/fulls/{id}", f.auth(f.fl.get))
+	mux.HandleFunc("PUT /api/agent/v1/backup/fulls/{id}/chunks/{n}", f.auth(f.fl.chunk))
+	mux.HandleFunc("POST /api/agent/v1/backup/fulls/{id}/complete", f.auth(f.fl.complete))
+	mux.HandleFunc("GET /api/agent/v1/backup/restores/{id}/download", f.auth(f.fl.download))
 	mux.HandleFunc("POST /api/agent/v1/enroll", f.enroll)
 	mux.HandleFunc("POST /api/agent/v1/heartbeat", f.auth(f.heartbeat))
 	mux.HandleFunc("GET /api/agent/v1/commands/next", f.auth(f.next))
@@ -153,8 +161,11 @@ func (f *fakeOps) postEvents(w http.ResponseWriter, r *http.Request) {
 	for f.events[id][last+1].Seq != 0 {
 		last++
 	}
-	cb := f.onFinished
+	cb, pre := f.onFinished, f.onFinishing
 	f.mu.Unlock()
+	if fin && pre != nil {
+		pre(id)
+	}
 	json.NewEncoder(w).Encode(map[string]any{"ok": true, "last_seq": last})
 	if fin && cb != nil {
 		cb(id)
@@ -251,7 +262,7 @@ func newFakePos(t *testing.T, deploySh string) *fakePos {
 	os.MkdirAll(shims, 0o755)
 	os.MkdirAll(filepath.Join(pos, "larament"), 0o755)
 	for name, body := range map[string]string{"su": shimSu, "php": shimPhp, "git": shimGit, "curl": shimCurl,
-		"mariadb": shimMariadb, "rc-service": shimRcService} {
+		"mariadb": shimMariadb, "rc-service": shimRcService, "mariadb-dump": shimDump} {
 		os.WriteFile(filepath.Join(shims, name), []byte(body), 0o755)
 	}
 	os.WriteFile(filepath.Join(pos, "larament", ".env"),

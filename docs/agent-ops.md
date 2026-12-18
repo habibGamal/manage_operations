@@ -126,6 +126,8 @@ per agent key, 20 enrollments a minute per IP.
 | `POST /commands/{id}/events` | idempotent per `seq`; drives `running` / `succeeded` / `failed` / `rejected` |
 | `GET /backup/head` | the server's view of the current backup epoch (section 7) |
 | `PUT /backup/pieces/{seq}` | uploads one gzip-compressed binlog piece as a raw body (section 7) |
+| `POST /backup/fulls`, `PUT /backup/fulls/{id}/chunks/{n}`, `POST /backup/fulls/{id}/complete`, `GET /backup/fulls/{id}` | resumable full copy upload in 8 MiB chunks (section 9.1) |
+| `GET /backup/restores/{id}/download` | the restore file, `Range` supported (section 9.5) |
 
 Web UI: `/app-instances` (agent badge, bulk update), `/app-instances/{id}` (agent card and history),
 `/app-instances/{id}/commands/{command}` (live terminal), `/agent-commands/bulk?ids[]=...` (bulk progress).
@@ -137,7 +139,7 @@ Broadcast events (private channels `operations` and `instances.{id}`, any signed
 
 Server side of [agent-protocol.md](agent-protocol.md) section 7: the agent ships closed MariaDB binlog files
 ("pieces") every 15, 30 or 60 minutes; manage_operations stores them and checks the hash chain.
-Full copies, restore and the shadow database are not built yet, so for now only pieces exist.
+Section 9 covers the protocol v1.2 parts: full copies, the shadow database, restore and retention.
 
 ### Storage
 
@@ -154,9 +156,9 @@ Full copies, restore and the shadow database are not built yet, so for now only 
 
 ### Disk sizing
 
-Pieces only, estimate about 1 to 1.5 GB per busy shop for 4 weeks of history. Once full copies exist (next
-step) add one compressed dump per shop per retention window. Nothing is deleted automatically yet; watch
-`df -h` on the storage volume and monitor it with the usual disk alerts.
+Pieces only, estimate about 1 to 1.5 GB per busy shop for 4 weeks of history. Add up to 4 compressed `db`
+dumps and 4 `files` archives per shop (section 9.4) and a few restore files (kept 3 days). `backup:prune`
+keeps this bounded, but watch `df -h` on the storage volume and monitor it with the usual disk alerts.
 
 ### nginx and PHP
 
@@ -213,3 +215,122 @@ switching backup off and on again, because every `backup.enable` starts a new ep
   to start a new epoch.
 * Backup uploads fail with `413`: raise nginx `client_max_body_size` (and `AGENT_BACKUP_MAX_PIECE_MB` if needed).
 * Tests: `php artisan test` (sqlite in-memory, `BROADCAST_CONNECTION=null`).
+* Full copy upload answers `413`: raise nginx `client_max_body_size` to at least 16m on `/api/agent/v1/backup/` (section 9.1).
+* The shadow panel shows an error: the text is the first 1200 characters of the MariaDB / `mariadb-binlog` stderr. Fix the cause (grants, missing binary), then press «إعادة بناء» or wait for the next piece, which retries from the failed piece.
+* The shadow panel stays on «قيد البناء» or pieces never apply: the `backup` queue worker is not running (section 9.3).
+
+## 9. Full copies, shadow database and restore (protocol v1.2)
+
+Server side of [agent-protocol.md](agent-protocol.md) section 8.
+
+### 9.1 Full copies
+
+The agent uploads a `db` dump and a `files` archive in 8 MiB chunks:
+`POST /backup/fulls` (create or resume), `PUT /backup/fulls/{id}/chunks/{n}` (raw body, header
+`X-Chunk-Sha256`), `POST /backup/fulls/{id}/complete` (joins the chunks, checks the whole SHA-256),
+`GET /backup/fulls/{id}` (what was received). Errors: `409 wrong_epoch`, `409 chunk_conflict`,
+`409 missing_chunks` (with the list), `422 sha_mismatch` (the copy becomes `failed`), `422 bad_chunk_size`, `404`.
+
+* Storage: chunks in `{root}/{app_id}/{epoch}/fulls/{id}/chunks/`, the joined file at
+  `{root}/{app_id}/{epoch}/fulls/{made_at:Ymd-His}-{kind}-{id}.{sql.gz|tar.gz}`; the chunk folder is deleted after joining.
+* Limits: `AGENT_BACKUP_MAX_FULL_MB` (default 51200) for a copy, `AGENT_BACKUP_MAX_CHUNK_MB` (default 16) per chunk.
+* `backup.enable` always sends `full_every_days` (7) and `full_hour` (3); `GET /backup/head` returns them and
+  they are stored on `backup_settings`. The shop page has the button «نسخة كاملة الآن»
+  (`backup.full_now`, `{"kinds":["db","files"]}`). The command finishes when the upload has started; progress, the last copy
+  and the next full copy time come from the heartbeat `backup` object (protocol 8.5) and are pushed live.
+
+nginx and PHP: a chunk body is 8 MiB, which is close to PHP's default `post_max_size` (8M). The app skips Laravel's
+`ValidatePostSize` check on `api/agent/v1/backup/*` (`ValidatePostSizeExceptAgentUploads`), the bodies are not forms. Still set:
+
+```nginx
+location /api/agent/v1/backup/ {
+    client_max_body_size 16m;       # one 8 MiB chunk (pieces: see section 7, up to AGENT_BACKUP_MAX_PIECE_MB)
+    client_body_timeout 300s;
+    fastcgi_read_timeout 300s;
+    try_files $uri /index.php?$query_string;
+}
+```
+
+If pieces and chunks share this location, keep the larger limit from section 7 (300M) or split the location in two
+(`location ~ ^/api/agent/v1/backup/pieces/` with 300M, the rest with 16m). PHP side: `post_max_size` and
+`upload_max_filesize` do not matter for these raw bodies (set `post_max_size = 16M` anyway to be safe with other
+middleware), `max_execution_time` / `request_terminate_timeout` of 300 s, `memory_limit` normal (chunks are streamed to disk).
+
+### 9.2 Shadow database
+
+A live copy of each shop's database on the VPS MariaDB, named `shadow_{app_id}` (lower-cased, anything outside
+`[a-z0-9_]` becomes `_`). It is **off** while `SHADOW_DB_USERNAME` is empty; the shop page then says so.
+
+```dotenv
+SHADOW_DB_HOST=127.0.0.1
+SHADOW_DB_PORT=3306
+SHADOW_DB_SOCKET=                  # optional, wins over host/port
+SHADOW_DB_USERNAME=shadow
+SHADOW_DB_PASSWORD=<secret>
+BACKUP_MARIADB_BIN=mariadb
+BACKUP_MARIADB_BINLOG_BIN=mariadb-binlog
+```
+
+Create the user once, as MariaDB root (`BINLOG REPLAY` and `SUPER` are needed to replay `BINLOG` statements and to
+skip writing them to the VPS binary log):
+
+```sql
+CREATE USER 'shadow'@'127.0.0.1' IDENTIFIED BY '<secret>';
+GRANT ALL PRIVILEGES ON `shadow\_%`.* TO 'shadow'@'127.0.0.1';
+GRANT BINLOG REPLAY, SUPER ON *.* TO 'shadow'@'127.0.0.1';
+```
+
+The `mariadb` and `mariadb-binlog` clients must be installed on the VPS (package `mariadb-client`), plus `gzip` and `bash`.
+The password is passed in `MYSQL_PWD`, never on the command line.
+
+Jobs, both on queue `backup`, one at a time per shop (cache lock `backup-shadow:{id}`, so use a lock-capable cache such as
+`database` or `redis`):
+
+* `ShadowRebuild`: queued when a `db` copy completes or when the operator presses «إعادة بناء». Drops and recreates the
+  database, imports the newest complete `db` copy (`gzip -dc | mariadb`), then runs Apply.
+* `ShadowApply`: queued after each stored piece (once the shadow was built). Replays pieces in order with
+  `mariadb-binlog --rewrite-db='turbo_db->shadow_x'` (`--start-position` only for the copy's first file). On an error it
+  stops, saves the text and the state becomes `error`; the next run retries from the same piece.
+
+States: `off`, `building`, `in_sync`, `behind`, `error` (stored on `backup_settings`, broadcast as `BackupStatusUpdated`).
+The source name is the heartbeat `db_name` (default `turbo_db`).
+
+### 9.3 Queue worker for `backup`
+
+Shadow and restore jobs can run for minutes to hours, so give them their own worker (supervisor):
+
+```ini
+[program:ops-queue-backup]
+command=php /var/www/manage_operations/artisan queue:work --queue=backup --timeout=14400 --tries=1 --sleep=3
+autostart=true
+autorestart=true
+stopwaitsecs=14400
+```
+
+`retry_after` of the connection (`config/queue.php`) must be larger than the job timeout (for example 14500 for the
+`database` connection) or a long job is started twice. After a deploy run `supervisorctl restart ops-queue-backup`.
+
+### 9.4 Retention: `php artisan backup:prune`
+
+Scheduled daily at 04:30 (needs the scheduler of section 5). Per shop it keeps the newest 4 complete `db` copies (over all
+epochs) and the newest 4 complete `files` copies and deletes older rows and files. Then it deletes the pieces no kept `db` copy
+needs: every piece of an epoch with no kept `db` copy (except the current epoch and an epoch whose first copy is still
+uploading), and in an epoch that has one, the pieces whose `binlog_file` sorts before the oldest kept copy's file. Nothing is
+deleted while the shop has no complete `db` copy. Also deleted: `uploading` copies with no new chunk for 48 hours, and restore files older
+than 3 days (the row stays, status `expired`).
+
+### 9.5 Restore
+
+On the shop page choose «آخر نسخة» or a time (Cairo time, between the oldest kept `db` copy and now). The `BuildRestoreFile` job
+(queue `backup`) writes `{root}/{app_id}/restores/{id}.sql.gz`: a header comment, the newest complete `db` copy made before
+the target, then `mariadb-binlog` output of each following piece with `--stop-datetime` (run with `TZ=Africa/Cairo`). The file
+imports with `gzip -dc file | mariadb turbo_db`. Signed-in users download it from the page; the agent downloads it from
+`GET /api/agent/v1/backup/restores/{id}/download` (resumable with `Range`).
+
+«استعادة إلى المتجر» asks the operator to type the shop name, then sends the signed command `backup.restore`
+`{restore_id, size, sha256}`. The shop makes a safety dump, imports the file and starts a new epoch whose id is the command id; when the
+command finishes `succeeded` the server sets the same epoch on `backup_settings` and marks the restore `restored`. After a
+failure the restore returns to `ready` and can be sent again. Only one `backup.restore` can be active per shop.
+
+Heads-up: the shadow database follows the epoch of its base copy; after a restore the first `db` copy of the new epoch triggers
+a rebuild by itself.

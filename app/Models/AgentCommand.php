@@ -24,6 +24,10 @@ class AgentCommand extends Model
 
     public const TYPE_BACKUP_APPLY_CONFIG = 'backup.apply_config';
 
+    public const TYPE_BACKUP_FULL_NOW = 'backup.full_now';
+
+    public const TYPE_BACKUP_RESTORE = 'backup.restore';
+
     /** Types the generic "send command" endpoint accepts (backup.* go through BackupController). */
     public const TYPES = [self::TYPE_DEPLOY, self::TYPE_PING];
 
@@ -32,6 +36,8 @@ class AgentCommand extends Model
         self::TYPE_BACKUP_DISABLE,
         self::TYPE_BACKUP_NOW,
         self::TYPE_BACKUP_APPLY_CONFIG,
+        self::TYPE_BACKUP_FULL_NOW,
+        self::TYPE_BACKUP_RESTORE,
     ];
 
     protected $fillable = [

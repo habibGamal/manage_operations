@@ -23,6 +23,7 @@ var (
 	errBackupHalted = errors.New("backup is stopped (chain_mismatch); a new epoch (backup.enable) is needed")
 	errNeedsRestart = errors.New("the binary log is not active (needs_restart)")
 	errRestartCycle = errors.New("backup settings changed; starting a new cycle")
+	errUploadsHeld  = errors.New("uploads are paused until the server stored the finished event of backup.restore")
 )
 
 // permanentError marks failures that retrying quickly cannot fix (the
@@ -44,6 +45,18 @@ type headResp struct {
 	LastSeq         int     `json:"last_seq"`
 	LastChain       *string `json:"last_chain"`
 	LastGtidTo      *string `json:"last_gtid_to"`
+	FullEveryDays   *int    `json:"full_every_days"` // 8.1
+	FullHour        *int    `json:"full_hour"`
+}
+
+// followFull copies the server's full copy settings into the ledger update.
+func followFull(l *Ledger, h *headResp) {
+	if h.FullEveryDays != nil && *h.FullEveryDays > 0 {
+		l.FullEveryDays = clampFullEvery(*h.FullEveryDays)
+	}
+	if h.FullHour != nil && *h.FullHour >= 0 {
+		l.FullHour = clampFullHour(*h.FullHour)
+	}
 }
 
 func deref(s *string) string {
@@ -90,6 +103,9 @@ func (a *Agent) reconcile(h *headResp) (reconcileOutcome, error) {
 	b := a.bk
 	l := b.snapshot()
 	srvEpoch := deref(h.Epoch)
+	if l.HoldEpoch != "" {
+		return reconcileNone, nil // the restore's new epoch is not on the server yet (8.8)
+	}
 
 	if !h.Enabled {
 		if l.Enabled {
@@ -108,7 +124,7 @@ func (a *Agent) reconcile(h *headResp) (reconcileOutcome, error) {
 		if iv <= 0 {
 			iv = l.IntervalMinutes
 		}
-		if err := b.update(func(l *Ledger) { l.startEpoch(srvEpoch, iv) }); err != nil {
+		if err := b.update(func(l *Ledger) { l.startEpoch(srvEpoch, iv); followFull(l, h) }); err != nil {
 			return reconcileNone, err
 		}
 		b.setErr("")
@@ -121,6 +137,13 @@ func (a *Agent) reconcile(h *headResp) (reconcileOutcome, error) {
 	if iv := clampInterval(h.IntervalMinutes); h.IntervalMinutes > 0 && iv != l.IntervalMinutes {
 		a.Log.Infof("backup: server interval %d min replaces %d min", iv, l.IntervalMinutes)
 		if err := b.update(func(l *Ledger) { l.IntervalMinutes = iv }); err != nil {
+			return reconcileNone, err
+		}
+	}
+	if (h.FullEveryDays != nil && clampFullEvery(*h.FullEveryDays) != l.FullEveryDays && *h.FullEveryDays > 0) ||
+		(h.FullHour != nil && *h.FullHour >= 0 && clampFullHour(*h.FullHour) != l.FullHour) {
+		a.Log.Infof("backup: following the server's full copy settings")
+		if err := b.update(func(l *Ledger) { followFull(l, h) }); err != nil {
 			return reconcileNone, err
 		}
 	}
@@ -602,6 +625,8 @@ func (a *Agent) backupCycle(ctx context.Context, flush bool) (flushed bool, err 
 			return errBackupOff
 		case l.Halted != "":
 			return errBackupHalted
+		case l.HoldEpoch != "":
+			return errUploadsHeld
 		}
 		return nil
 	}
@@ -746,7 +771,7 @@ func (a *Agent) afterCycle(flushed bool, err error) {
 		b.setErr("")
 	case errors.Is(err, errRestartCycle):
 		b.nextRun = time.Time{}
-	case errors.Is(err, errBackupOff), errors.Is(err, errBackupHalted):
+	case errors.Is(err, errBackupOff), errors.Is(err, errBackupHalted), errors.Is(err, errUploadsHeld):
 		b.nextRun = now.Add(a.BackupRecheck)
 	case errors.Is(err, context.Canceled):
 		// agent shutting down
@@ -797,6 +822,7 @@ func (a *Agent) backupInit(ctx context.Context) {
 	b := a.bk
 	b.bo = a.newBackoff()
 	b.headBo = a.newBackoff()
+	b.fullBo = a.newBackoff()
 	_ = os.RemoveAll(a.P.BackupTmpDir())
 	corrupt, err := b.load(a.P.LedgerFile())
 	if err != nil {
@@ -804,6 +830,8 @@ func (a *Agent) backupInit(ctx context.Context) {
 	} else if corrupt != "" {
 		a.Log.Errorf("backup: ledger was unreadable and moved to %s; starting empty", corrupt)
 	}
+	a.dropStaleFulls()
+	a.cleanFullTmp()
 	l := b.snapshot()
 	if l.Enabled {
 		pc, cancel := context.WithTimeout(ctx, 15*time.Second)
@@ -847,9 +875,9 @@ func (a *Agent) backupTick(ctx context.Context) {
 	}
 	now := time.Now()
 	l := b.snapshot()
-	on := func(l *Ledger) bool { return l.Enabled && l.Halted == "" }
+	on := func(l *Ledger) bool { return l.Enabled && l.Halted == "" && l.HoldEpoch == "" }
 	if !on(l) {
-		if now.After(b.nextHead) {
+		if now.After(b.nextHead) && l.HoldEpoch == "" {
 			if _, err := a.syncHead(ctx); err != nil {
 				b.nextHead = now.Add(b.headBo.Next())
 				if m := "head: " + err.Error(); m != b.lastLog {
@@ -872,10 +900,12 @@ func (a *Agent) backupTick(ctx context.Context) {
 			a.refreshBinlogInfo(ctx)
 			b.nextInfo = now.Add(a.BackupInfoEvery)
 		}
+		a.maybeStartFull(ctx, now)
 		return
 	}
 	b.nextInfo = now.Add(a.BackupInfoEvery)
 	a.cycleLocked(ctx, !now.Before(b.nextFlush), 0)
+	a.maybeStartFull(ctx, time.Now())
 }
 
 // ---- backup commands (7.1) ----
@@ -938,19 +968,62 @@ func (a *Agent) runBackupCommand(ctx context.Context, cmd *Command, em *Emitter)
 		if err != nil {
 			return fail("%v", err)
 		}
-		return a.cmdEnable(ctx, cmd.ID, iv, em)
+		days, err := numberArg(args, "full_every_days", defaultFullEveryDays, 1, maxFullEveryDays)
+		if err != nil {
+			return fail("%v", err)
+		}
+		hour, err := numberArg(args, "full_hour", defaultFullHour, 0, 23)
+		if err != nil {
+			return fail("%v", err)
+		}
+		return a.cmdEnable(ctx, cmd.ID, iv, days, hour, em)
 	case "backup.disable":
 		return a.cmdDisable(ctx, em)
 	case "backup.now":
 		return a.cmdNow(ctx, em)
 	case "backup.apply_config":
 		return a.cmdApplyConfig(ctx, em)
+	case "backup.full_now":
+		return a.cmdFullNow(ctx, args, em)
+	case "backup.restore":
+		return a.cmdRestore(ctx, cmd, args, em)
 	}
 	return fail("unknown backup command %q", cmd.Type)
 }
 
-func (a *Agent) cmdEnable(ctx context.Context, id string, interval int, em *Emitter) Finish {
+// numberArg reads an optional integer arg (number or numeric string), clamped
+// to lo..hi; missing or null = def.
+func numberArg(m map[string]json.RawMessage, key string, def, lo, hi int) (int, error) {
+	raw, ok := m[key]
+	if !ok || strings.TrimSpace(string(raw)) == "null" {
+		return def, nil
+	}
+	var f float64
+	if err := json.Unmarshal(raw, &f); err != nil {
+		var s string
+		if json.Unmarshal(raw, &s) != nil {
+			return 0, fmt.Errorf("%s must be a number", key)
+		}
+		v, perr := strconv.ParseFloat(strings.TrimSpace(s), 64)
+		if perr != nil {
+			return 0, fmt.Errorf("%s must be a number", key)
+		}
+		f = v
+	}
+	switch {
+	case f != f:
+		return 0, fmt.Errorf("%s must be a number", key)
+	case f >= float64(hi):
+		return hi, nil
+	case f < float64(lo):
+		return lo, nil
+	}
+	return int(f), nil
+}
+
+func (a *Agent) cmdEnable(ctx context.Context, id string, interval, fullDays, fullHour int, em *Emitter) Finish {
 	b := a.bk
+	a.cancelFull(0) // a new epoch makes unfinished copies useless
 	if err := a.lockBackup(ctx, a.BackupStepTimeout, true); err != nil {
 		return Finish{Status: "failed", ExitCode: 1, Message: err.Error()}
 	}
@@ -958,9 +1031,15 @@ func (a *Agent) cmdEnable(ctx context.Context, id string, interval int, em *Emit
 	l := b.snapshot()
 	var err error
 	if l.Enabled && l.Epoch == id {
-		err = b.update(func(l *Ledger) { l.IntervalMinutes = interval }) // same command again (7.6 may have adopted it)
+		err = b.update(func(l *Ledger) { // same command again (7.6 may have adopted it)
+			l.IntervalMinutes = interval
+			l.FullEveryDays, l.FullHour = fullDays, fullHour
+		})
 	} else {
-		err = b.update(func(l *Ledger) { l.startEpoch(id, interval) })
+		err = b.update(func(l *Ledger) {
+			l.startEpoch(id, interval)
+			l.FullEveryDays, l.FullHour = fullDays, fullHour
+		})
 	}
 	if err != nil {
 		return Finish{Status: "failed", ExitCode: 1, Message: "cannot save the backup ledger: " + err.Error()}
@@ -968,7 +1047,7 @@ func (a *Agent) cmdEnable(ctx context.Context, id string, interval int, em *Emit
 	b.setErr("")
 	b.rescheduleNow()
 	defer b.poke()
-	em.Log("agent", fmt.Sprintf("backup enabled: epoch %s, every %d min", id, interval))
+	em.Log("agent", fmt.Sprintf("backup enabled: epoch %s, every %d min, full copy every %d day(s) from %02d:00", id, interval, fullDays, fullHour))
 	s, err := a.binlogSettings(ctx)
 	if err != nil {
 		b.setUnknown()
@@ -988,6 +1067,7 @@ func (a *Agent) cmdEnable(ctx context.Context, id string, interval int, em *Emit
 
 func (a *Agent) cmdDisable(ctx context.Context, em *Emitter) Finish {
 	b := a.bk
+	a.cancelFull(0)
 	if err := a.lockBackup(ctx, a.BackupStepTimeout, true); err != nil {
 		return Finish{Status: "failed", ExitCode: 1, Message: err.Error()}
 	}
@@ -1024,6 +1104,8 @@ func (a *Agent) cmdNow(ctx context.Context, em *Emitter) Finish {
 		return Finish{Status: "failed", ExitCode: 1, Message: "backup is disabled"}
 	case errors.Is(err, errBackupHalted):
 		return Finish{Status: "failed", ExitCode: 1, Message: errBackupHalted.Error()}
+	case errors.Is(err, errUploadsHeld):
+		return Finish{Status: "failed", ExitCode: 1, Message: errUploadsHeld.Error()}
 	case errors.Is(err, errNeedsRestart):
 		return Finish{Status: "failed", ExitCode: 1, Message: "backup is not active: " + errNeedsRestart.Error()}
 	}
@@ -1060,7 +1142,7 @@ func (d *deployRun) backupStep(ctx context.Context) string {
 	a := d.a
 	const key, label = "backup", "Backup"
 	l := a.bk.snapshot()
-	if !l.Enabled || l.Halted != "" {
+	if !l.Enabled || l.Halted != "" || l.HoldEpoch != "" {
 		d.em.Step(key, label, "skipped")
 		return ""
 	}
@@ -1094,7 +1176,7 @@ func (d *deployRun) backupStep(ctx context.Context) string {
 		d.note("backup: all pieces confirmed (last seq %d)", l.LastConfirmedSeq)
 		d.em.Step(key, label, "done")
 		return ""
-	case errors.Is(err, errNeedsRestart), errors.Is(err, errBackupOff), errors.Is(err, errBackupHalted):
+	case errors.Is(err, errNeedsRestart), errors.Is(err, errBackupOff), errors.Is(err, errBackupHalted), errors.Is(err, errUploadsHeld):
 		d.note("backup: %v", err)
 		d.em.Step(key, label, "skipped")
 		return ""

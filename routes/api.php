@@ -34,5 +34,12 @@ Route::prefix('agent/v1')->name('agent.')->group(function () {
         // Backup (protocol 7): the piece body is a raw stream, not JSON.
         Route::get('/backup/head', [BackupController::class, 'head'])->name('backup.head');
         Route::put('/backup/pieces/{seq}', [BackupController::class, 'put'])->whereNumber('seq')->name('backup.pieces.put');
+
+        // Backup full copies and restore files (protocol 8). Chunk bodies are raw, up to 8 MiB.
+        Route::post('/backup/fulls', [BackupController::class, 'createFull'])->name('backup.fulls.create');
+        Route::put('/backup/fulls/{id}/chunks/{n}', [BackupController::class, 'putChunk'])->whereNumber('n')->name('backup.fulls.chunk');
+        Route::post('/backup/fulls/{id}/complete', [BackupController::class, 'completeFull'])->name('backup.fulls.complete');
+        Route::get('/backup/fulls/{id}', [BackupController::class, 'showFull'])->name('backup.fulls.show');
+        Route::get('/backup/restores/{id}/download', [BackupController::class, 'downloadRestore'])->name('backup.restores.download');
     });
 });

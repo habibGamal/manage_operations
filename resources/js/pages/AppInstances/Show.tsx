@@ -161,7 +161,7 @@ export default function Show(props: ShowProps) {
                     </CardContent>
                 </Card>
 
-                <BackupCard instanceId={instance.id} backup={backup} pieces={pieces} chartPieces={chartPieces} nowMs={now} hasAgent={agent !== null} />
+                <BackupCard instanceId={instance.id} shopName={instance.app_name} backup={backup} pieces={pieces} chartPieces={chartPieces} nowMs={now} hasAgent={agent !== null} />
 
                 <Card>
                     <CardHeader>

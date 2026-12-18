@@ -41,6 +41,19 @@ type backupState struct {
 	binDir    string
 	warn      string
 
+	// MariaDB statements of piece cycles and full copies never overlap (8.2).
+	dbSem chan struct{}
+
+	// full copies (section 8); guarded by mu
+	fullRunning bool
+	fullCancel  context.CancelFunc
+	fullDone    chan struct{} // closed when the running job ends
+	fullUp      *fullProgress
+	fullErr     string
+	nextFullTry time.Time
+	fullBo      *Backoff
+	fullWG      sync.WaitGroup
+
 	// scheduler (only touched with `lock` held)
 	nextRun   time.Time // next attempt (cycle or retry)
 	nextFlush time.Time // next FLUSH BINARY LOGS (interval boundary)
@@ -52,7 +65,7 @@ type backupState struct {
 }
 
 func newBackupState() *backupState {
-	return &backupState{led: &Ledger{Version: 1, IntervalMinutes: defaultIntervalMinutes}, wake: make(chan struct{}, 1)}
+	return &backupState{led: newLedger(), wake: make(chan struct{}, 1), dbSem: make(chan struct{}, 1)}
 }
 
 // load reads the ledger. A corrupt file is moved aside (never overwritten
@@ -69,7 +82,7 @@ func (b *backupState) load(path string) (corrupt string, err error) {
 			if rerr := os.Rename(path, corrupt); rerr != nil {
 				return "", rerr
 			}
-			b.led = &Ledger{Version: 1, IntervalMinutes: defaultIntervalMinutes}
+			b.led = newLedger()
 			return corrupt, nil
 		}
 		return "", err
@@ -161,7 +174,7 @@ func (b *backupState) setWarn(w string) {
 func (b *backupState) uploading() bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.upload != nil
+	return b.upload != nil || b.fullUp != nil
 }
 
 // stateLocked is the 7.3 state. Callers hold mu.
@@ -219,6 +232,12 @@ func (b *backupState) heartbeat(now time.Time) map[string]any {
 	if msg == "" && l.Halted != "" {
 		msg = l.HaltedReason
 	}
+	if b.fullErr != "" {
+		if msg != "" {
+			msg += "; "
+		}
+		msg += b.fullErr
+	}
 	if b.warn != "" {
 		if msg != "" {
 			msg += "; "
@@ -255,4 +274,27 @@ func (b *backupState) heartbeat(now time.Time) map[string]any {
 	}
 }
 
-func (a *Agent) backupHeartbeat() map[string]any { return a.bk.heartbeat(time.Now()) }
+// backupHeartbeat is the `backup` object of 7.8 plus the additions of 8.5.
+func (a *Agent) backupHeartbeat() map[string]any {
+	now := time.Now()
+	m := a.bk.heartbeat(now)
+	l := a.bk.snapshot()
+	name, err := a.dbName()
+	if err != nil {
+		name = defaultDBName
+	}
+	m["db_name"] = name
+	var last, next, up any
+	if n := len(l.Fulls); n > 0 {
+		f := l.Fulls[n-1]
+		last = map[string]any{"kind": f.Kind, "id": f.ID, "made_at": f.MadeAt, "size": f.Size}
+	}
+	if l.Enabled && l.Halted == "" && l.HoldEpoch == "" {
+		next = nextFullAt(l, now, time.Local).UTC().Format(time.RFC3339)
+	}
+	if u := a.bk.fullProgressNow(); u != nil {
+		up = u
+	}
+	m["last_full"], m["next_full_at"], m["full_upload"] = last, next, up
+	return m
+}

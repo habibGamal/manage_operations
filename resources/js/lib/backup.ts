@@ -114,3 +114,40 @@ export function backupShortText(b: BackupSummary | null | undefined, nowMs: numb
 
     return base;
 }
+
+export const FULL_KIND_LABELS: Record<string, string> = { db: 'قاعدة البيانات', files: 'الملفات' };
+
+export const FULL_STATUS_LABELS: Record<string, string> = { uploading: 'قيد الرفع', complete: 'مكتملة', failed: 'فاشلة' };
+
+export const SHADOW_STATE_LABELS: Record<string, string> = {
+    off: 'متوقفة',
+    building: 'قيد البناء',
+    in_sync: 'مطابقة للمتجر',
+    behind: 'متأخرة عن المتجر',
+    error: 'خطأ',
+};
+
+export const RESTORE_STATUS_LABELS: Record<string, string> = {
+    building: 'قيد البناء',
+    ready: 'جاهز',
+    failed: 'فشل',
+    sent: 'أُرسل إلى المتجر',
+    restored: 'تمت الاستعادة',
+    expired: 'انتهت صلاحية الملف',
+};
+
+/** `datetime-local` value (yyyy-MM-ddTHH:mm) of an instant, as Cairo wall time. */
+export function toCairoInput(iso: string | Date): string {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Africa/Cairo',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        hourCycle: 'h23',
+    }).formatToParts(new Date(iso));
+    const get = (t: string) => parts.find((p) => p.type === t)?.value ?? '00';
+
+    return `${get('year')}-${get('month')}-${get('day')}T${get('hour')}:${get('minute')}`;
+}

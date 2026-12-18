@@ -20,6 +20,11 @@ const (
 	warnUnconfirmedAfter   = 10 * 24 * time.Hour
 	maxLedgerPieces        = 3000
 	maxPastConfirmed       = 2000
+
+	defaultFullEveryDays = 7 // protocol 8.1
+	defaultFullHour      = 3 // local hour of the day
+	maxFullEveryDays     = 365
+	maxFulls             = 10 // completed copies kept in the ledger (8.4)
 )
 
 // clampInterval applies the 5..240 minute range; 0 or less means "default".
@@ -76,6 +81,16 @@ type Ledger struct {
 	LastCycleAt      string   `json:"last_cycle_at,omitempty"`
 	Pieces           []Piece  `json:"pieces"`
 	PastConfirmed    []string `json:"past_confirmed_files,omitempty"` // confirmed files of earlier epochs
+
+	// Full copies (protocol section 8).
+	FullEveryDays   int            `json:"full_every_days"`
+	FullHour        int            `json:"full_hour"`
+	FullsInProgress []FullTransfer `json:"fulls_in_progress,omitempty"`
+	Fulls           []FullDone     `json:"fulls,omitempty"`         // last 10 confirmed copies, oldest first
+	FilesPending    bool           `json:"files_pending,omitempty"` // a full job started and its files copy is not confirmed yet
+	// HoldEpoch is the epoch started by a restore: nothing is uploaded until
+	// the server stored the command's finished event (8.8).
+	HoldEpoch string `json:"hold_epoch,omitempty"`
 }
 
 const haltChainMismatch = "chain_mismatch"
@@ -83,7 +98,7 @@ const haltChainMismatch = "chain_mismatch"
 func loadLedger(path string) (*Ledger, error) {
 	b, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
-		return &Ledger{Version: 1, IntervalMinutes: defaultIntervalMinutes}, nil
+		return newLedger(), nil
 	}
 	if err != nil {
 		return nil, err
@@ -96,7 +111,35 @@ func loadLedger(path string) (*Ledger, error) {
 	if l.IntervalMinutes <= 0 {
 		l.IntervalMinutes = defaultIntervalMinutes
 	}
+	if l.FullEveryDays <= 0 { // ledger of agent 0.2.0 or older
+		l.FullEveryDays, l.FullHour = defaultFullEveryDays, defaultFullHour
+	}
 	return &l, nil
+}
+
+func newLedger() *Ledger {
+	return &Ledger{Version: 1, IntervalMinutes: defaultIntervalMinutes, FullEveryDays: defaultFullEveryDays, FullHour: defaultFullHour}
+}
+
+// clampFullEvery / clampFullHour apply the ranges 1..365 days and 0..23 (local hour).
+func clampFullEvery(n int) int {
+	switch {
+	case n < 1:
+		return defaultFullEveryDays
+	case n > maxFullEveryDays:
+		return maxFullEveryDays
+	}
+	return n
+}
+
+func clampFullHour(n int) int {
+	switch {
+	case n < 0:
+		return defaultFullHour
+	case n > 23:
+		return 23
+	}
+	return n
 }
 
 func saveLedger(path string, l *Ledger) error {
@@ -111,6 +154,8 @@ func (l *Ledger) clone() *Ledger {
 	c := *l
 	c.Pieces = append([]Piece(nil), l.Pieces...)
 	c.PastConfirmed = append([]string(nil), l.PastConfirmed...)
+	c.FullsInProgress = append([]FullTransfer(nil), l.FullsInProgress...)
+	c.Fulls = append([]FullDone(nil), l.Fulls...)
 	return &c
 }
 
@@ -133,6 +178,8 @@ func (l *Ledger) startEpoch(id string, interval int) {
 	l.Chain, l.LastConfirmedSeq, l.LastConfirmedAt, l.LastGtidTo = "", 0, "", ""
 	l.LastCycleAt = ""
 	l.Pieces = nil
+	l.FilesPending = false
+	l.HoldEpoch = ""
 }
 
 func (l *Ledger) piece(seq int) *Piece {
