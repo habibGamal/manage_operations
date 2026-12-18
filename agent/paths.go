@@ -7,11 +7,14 @@ import (
 )
 
 const (
-	defaultConfig = "/etc/turbo-agent/config.json"
-	defaultState  = "/var/lib/turbo-agent"
-	defaultPos    = "/var/www/turbo_restaurant"
-	defaultLog    = "/var/log/turbo-agent.log"
-	defaultBinary = "/usr/local/bin/turbo-agent"
+	defaultConfig    = "/etc/turbo-agent/config.json"
+	defaultState     = "/var/lib/turbo-agent"
+	defaultPos       = "/var/www/turbo_restaurant"
+	defaultLog       = "/var/log/turbo-agent.log"
+	defaultBinary    = "/usr/local/bin/turbo-agent"
+	defaultMyCnf     = "/etc/my.cnf.d"
+	defaultMariaDB   = "mariadb"
+	defaultDBRestart = "rc-service mariadb restart"
 )
 
 // Paths holds every filesystem location the agent uses, so tests and local
@@ -22,6 +25,12 @@ type Paths struct {
 	PosDir   string
 	Log      string
 	Binary   string
+
+	// MariaDB / backup (protocol section 7).
+	MyCnfDir  string // where turbo-backup.cnf is written
+	MariaDB   string // mariadb client binary
+	BinlogDir string // directory with the binlog files; empty = from @@log_bin_basename
+	DBRestart string // shell command that restarts MariaDB
 }
 
 func envOr(key, def string) string {
@@ -39,11 +48,17 @@ func addPathFlags(fs *flag.FlagSet) *Paths {
 	fs.StringVar(&p.PosDir, "pos-dir", envOr("TURBO_AGENT_POS_DIR", defaultPos), "POS repository (env TURBO_AGENT_POS_DIR)")
 	fs.StringVar(&p.Log, "log", envOr("TURBO_AGENT_LOG", defaultLog), "log file (env TURBO_AGENT_LOG)")
 	fs.StringVar(&p.Binary, "binary", envOr("TURBO_AGENT_BIN", defaultBinary), "installed binary watched for self-restart (env TURBO_AGENT_BIN)")
+	fs.StringVar(&p.MyCnfDir, "mycnf-dir", envOr("TURBO_AGENT_MYCNF_DIR", defaultMyCnf), "MariaDB include dir for turbo-backup.cnf (env TURBO_AGENT_MYCNF_DIR)")
+	fs.StringVar(&p.MariaDB, "mariadb-bin", envOr("TURBO_AGENT_MARIADB", defaultMariaDB), "mariadb client binary (env TURBO_AGENT_MARIADB)")
+	fs.StringVar(&p.BinlogDir, "binlog-dir", envOr("TURBO_AGENT_BINLOG_DIR", ""), "binlog directory; default from @@log_bin_basename (env TURBO_AGENT_BINLOG_DIR)")
+	fs.StringVar(&p.DBRestart, "db-restart-cmd", envOr("TURBO_AGENT_DB_RESTART", defaultDBRestart), "shell command that restarts MariaDB (env TURBO_AGENT_DB_RESTART)")
 	return p
 }
 
-func (p Paths) LaravelDir() string { return filepath.Join(p.PosDir, "larament") }
-func (p Paths) EnvFile() string    { return filepath.Join(p.LaravelDir(), ".env") }
-func (p Paths) OutboxDir() string  { return filepath.Join(p.StateDir, "outbox") }
-func (p Paths) SeenFile() string   { return filepath.Join(p.StateDir, "seen.json") }
-func (p Paths) StatusFile() string { return filepath.Join(p.StateDir, "status.json") }
+func (p Paths) LaravelDir() string   { return filepath.Join(p.PosDir, "larament") }
+func (p Paths) EnvFile() string      { return filepath.Join(p.LaravelDir(), ".env") }
+func (p Paths) OutboxDir() string    { return filepath.Join(p.StateDir, "outbox") }
+func (p Paths) SeenFile() string     { return filepath.Join(p.StateDir, "seen.json") }
+func (p Paths) StatusFile() string   { return filepath.Join(p.StateDir, "status.json") }
+func (p Paths) LedgerFile() string   { return filepath.Join(p.StateDir, "backup-ledger.json") }
+func (p Paths) BackupTmpDir() string { return filepath.Join(p.StateDir, "backup-tmp") }

@@ -39,6 +39,16 @@ class AppInstance extends Model
         return $this->hasOne(Agent::class);
     }
 
+    public function backupSetting(): HasOne
+    {
+        return $this->hasOne(BackupSetting::class);
+    }
+
+    public function backupPieces(): HasMany
+    {
+        return $this->hasMany(BackupPiece::class);
+    }
+
     public function commands(): HasMany
     {
         return $this->hasMany(AgentCommand::class);

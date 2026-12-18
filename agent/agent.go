@@ -112,6 +112,19 @@ type Agent struct {
 	NotConfiguredWarn     time.Duration
 	NotConfiguredCheck    time.Duration
 
+	// Backup tunables (protocol section 7).
+	BackupTick        time.Duration // scheduler wake-up
+	BackupRecheck     time.Duration // retry delay while needs_restart / disabled / permanent errors
+	BackupInfoEvery   time.Duration // refresh of the cached binlog state between cycles
+	BackupStepTimeout time.Duration // lock wait and cycle budget of deploy's backup step (120 s)
+	BackupNowTimeout  time.Duration // budget of backup.now
+	UploadTimeout     time.Duration // one piece upload
+	DBVerifyTimeout   time.Duration // wait for MariaDB after the restart
+	DBVerifyDelay     time.Duration
+	IntervalOverride  time.Duration // tests: replaces interval_minutes
+	UploadHTTP        *http.Client  // tests; default has no overall timeout
+	bk                *backupState
+
 	mu      sync.Mutex
 	cfg     *Config
 	pub     ed25519.PublicKey
@@ -142,6 +155,15 @@ func NewAgent(p Paths, log *Logger, version string) *Agent {
 		BackoffMax:         60 * time.Second,
 		NotConfiguredWarn:  10 * time.Minute,
 		NotConfiguredCheck: 30 * time.Second,
+		BackupTick:         5 * time.Second,
+		BackupRecheck:      time.Minute,
+		BackupInfoEvery:    5 * time.Minute,
+		BackupStepTimeout:  120 * time.Second,
+		BackupNowTimeout:   5 * time.Minute,
+		UploadTimeout:      15 * time.Minute,
+		DBVerifyTimeout:    90 * time.Second,
+		DBVerifyDelay:      2 * time.Second,
+		bk:                 newBackupState(),
 		kick:               make(chan struct{}, 1),
 	}
 }
@@ -382,8 +404,10 @@ func (a *Agent) Run(ctx context.Context) error {
 	ctx, stopBg := context.WithCancel(ctx)
 	var bg sync.WaitGroup
 	defer func() { stopBg(); bg.Wait() }()
-	bg.Add(1)
+	a.backupInit(ctx)
+	bg.Add(2)
 	go func() { defer bg.Done(); a.heartbeatLoop(ctx) }()
+	go func() { defer bg.Done(); a.backupLoop(ctx) }()
 	a.recoverOutboxes(ctx)
 
 	bo := a.newBackoff()
@@ -501,6 +525,12 @@ func (a *Agent) execute(ctx context.Context, cmd *Command) {
 		f = Finish{Status: "succeeded"}
 	case "deploy":
 		f = a.runDeploy(ctx, em)
+	default:
+		if isBackupCommand(cmd.Type) {
+			f = a.runBackupCommand(ctx, cmd, em)
+		} else {
+			f = Finish{Status: "failed", ExitCode: 1, Message: "unhandled command type " + cmd.Type}
+		}
 	}
 	em.Finish(f)
 	<-pumpDone

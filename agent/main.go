@@ -20,6 +20,7 @@ func main() { os.Exit(realMain(os.Args[1:], os.Stdout, os.Stderr)) }
 func usage(w io.Writer) {
 	fmt.Fprintln(w, "usage: turbo-agent <run|enroll|status|version> [flags]")
 	fmt.Fprintln(w, "flags: --config --state-dir --pos-dir --log --binary (env TURBO_AGENT_CONFIG, _STATE_DIR, _POS_DIR, _LOG, _BIN)")
+	fmt.Fprintln(w, "       --mycnf-dir --mariadb-bin --binlog-dir --db-restart-cmd (env TURBO_AGENT_MYCNF_DIR, _MARIADB, _BINLOG_DIR, _DB_RESTART)")
 }
 
 func realMain(args []string, stdout, stderr io.Writer) int {
@@ -100,6 +101,13 @@ func cmdStatus(p Paths, w io.Writer) int {
 		}
 	} else {
 		fmt.Fprintln(w, "no status recorded yet (agent has not run)")
+	}
+	if l, err := loadLedger(p.LedgerFile()); err == nil && (l.Enabled || l.Epoch != "") {
+		fmt.Fprintf(w, "backup: enabled=%v every %d min, epoch %s, first file %s\n", l.Enabled, l.IntervalMinutes, l.Epoch, l.EpochFirstFile)
+		fmt.Fprintf(w, "backup: last confirmed seq %d at %s, %d piece(s) waiting\n", l.LastConfirmedSeq, l.LastConfirmedAt, len(l.waiting()))
+		if l.Halted != "" {
+			fmt.Fprintf(w, "backup: STOPPED (%s) %s\n", l.Halted, l.HaltedReason)
+		}
 	}
 	if ids := leftoverOutboxes(p.OutboxDir()); len(ids) > 0 {
 		fmt.Fprintf(w, "unsent outbox files: %d\n", len(ids))

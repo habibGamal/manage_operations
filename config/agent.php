@@ -14,4 +14,9 @@ return [
     'redeliver_after_seconds' => 60,
     // A running command with no event for this long is failed (deploy timeout is 30 minutes).
     'running_stale_seconds' => 2700,
+
+    // Where backup pieces are stored: {root}/{app_id}/{epoch}/pieces/{seq:08d}-{binlog_file}.gz
+    'backup_root' => env('AGENT_BACKUP_ROOT', storage_path('app/private/backups')),
+    // Largest accepted compressed piece (MB). Bigger uploads are refused with 413.
+    'backup_max_piece_mb' => (int) env('AGENT_BACKUP_MAX_PIECE_MB', 256),
 ];

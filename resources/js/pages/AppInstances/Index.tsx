@@ -12,9 +12,11 @@ import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { Switch } from '@/components/ui/switch';
 import { Checkbox } from '@/components/ui/checkbox';
+import { BackupIndicator } from '@/components/agent/backup-indicator';
 import { AgentBadge } from '@/components/agent/status-badges';
+import { useNow } from '@/hooks/use-now';
 import { useFlashToasts } from '@/hooks/use-flash-toasts';
-import type { AgentStatusPayload, AgentSummary } from '@/types/agent';
+import type { AgentStatusPayload, AgentSummary, BackupStatusPayload, BackupSummary } from '@/types/agent';
 import { AlertCircle, CheckCircle, Clock, MoreHorizontal, Play, Square, RefreshCw, Plus, Terminal } from 'lucide-react';
 import { useForm, router } from '@inertiajs/react';
 import { toast } from 'sonner';
@@ -36,13 +38,15 @@ interface AppInstance {
     description?: string;
     server_info?: Record<string, unknown>;
     agent: AgentSummary | null;
+    backup: BackupSummary;
 }
 
 interface IndexProps {
     instances: AppInstance[];
+    server_time: string;
 }
 
-export default function Index({ instances }: IndexProps) {
+export default function Index({ instances, server_time }: IndexProps) {
     const [selectedInstance, setSelectedInstance] = useState<AppInstance | null>(null);
     const [showCreateDialog, setShowCreateDialog] = useState(false);
     const [showEditDialog, setShowEditDialog] = useState(false);
@@ -50,6 +54,8 @@ export default function Index({ instances }: IndexProps) {
     const [isLoading, setIsLoading] = useState<{ [key: number]: boolean }>({});
     const [selected, setSelected] = useState<number[]>([]);
     const [agentOverrides, setAgentOverrides] = useState<Record<number, AgentSummary>>({});
+    const [backupOverrides, setBackupOverrides] = useState<Record<number, BackupSummary>>({});
+    const now = useNow(15000, server_time);
 
     useFlashToasts();
 
@@ -57,6 +63,13 @@ export default function Index({ instances }: IndexProps) {
     useEcho<AgentStatusPayload>('operations', '.AgentStatusUpdated', (payload) => {
         setAgentOverrides((prev) => ({ ...prev, [payload.instance_id]: payload.agent }));
     }, []);
+
+    // Live backup light for every shop.
+    useEcho<BackupStatusPayload>('operations', '.BackupStatusUpdated', (payload) => {
+        setBackupOverrides((prev) => ({ ...prev, [payload.instance_id]: payload.backup }));
+    }, []);
+
+    const backupOf = (instance: AppInstance): BackupSummary => backupOverrides[instance.id] ?? instance.backup;
 
     const agentOf = (instance: AppInstance): AgentSummary | null => agentOverrides[instance.id] ?? instance.agent;
 
@@ -364,6 +377,7 @@ export default function Index({ instances }: IndexProps) {
                                     </TableHead>
                                     <TableHead>الوكيل</TableHead>
                                     <TableHead>الحالة</TableHead>
+                                    <TableHead>النسخ الاحتياطي</TableHead>
                                     <TableHead>النسخة</TableHead>
                                     <TableHead>الرابط</TableHead>
                                     <TableHead>آخر اتصال</TableHead>
@@ -395,6 +409,11 @@ export default function Index({ instances }: IndexProps) {
                                                      instance.status === 'stopped' ? 'متوقف' : 'خطأ'}
                                                 </Badge>
                                             </div>
+                                        </TableCell>
+                                        <TableCell>
+                                            <Link href={route('app-instances.show', instance.id)} className="hover:underline">
+                                                <BackupIndicator backup={backupOf(instance)} nowMs={now} />
+                                            </Link>
                                         </TableCell>
                                         <TableCell>
                                             <div>

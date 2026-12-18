@@ -2,6 +2,7 @@
 
 use App\Http\Controllers\AgentCommandController;
 use App\Http\Controllers\AppInstanceController;
+use App\Http\Controllers\BackupController;
 use Illuminate\Support\Facades\Route;
 use Inertia\Inertia;
 
@@ -31,6 +32,11 @@ Route::middleware(['auth', 'verified'])->group(function () {
         // Agent (turbo-agent) commands with live output
         Route::post('/{instance}/agent-commands', [AgentCommandController::class, 'store'])->name('agent-commands.store');
         Route::get('/{instance}/commands/{command}', [AgentCommandController::class, 'show'])->name('commands.show');
+        // Cloud backup (agent-protocol 7)
+        Route::post('/{instance}/backup/enable', [BackupController::class, 'enable'])->name('backup.enable');
+        Route::post('/{instance}/backup/disable', [BackupController::class, 'disable'])->name('backup.disable');
+        Route::post('/{instance}/backup/now', [BackupController::class, 'now'])->name('backup.now');
+        Route::post('/{instance}/backup/apply-config', [BackupController::class, 'applyConfig'])->name('backup.apply-config');
         Route::get('/{instance}/commands/{command}/events', [AgentCommandController::class, 'events'])->name('commands.events');
 
         Route::get('/{instance}/status', [AppInstanceController::class, 'status'])->name('status');

@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Controllers\Api\Agent\BackupController;
 use App\Http\Controllers\Api\Agent\CommandController;
 use App\Http\Controllers\Api\Agent\EnrollController;
 use App\Http\Controllers\Api\Agent\HeartbeatController;
@@ -29,5 +30,9 @@ Route::prefix('agent/v1')->name('agent.')->group(function () {
         Route::post('/heartbeat', HeartbeatController::class)->name('heartbeat');
         Route::get('/commands/next', [CommandController::class, 'next'])->name('commands.next');
         Route::post('/commands/{id}/events', [CommandController::class, 'events'])->name('commands.events');
+
+        // Backup (protocol 7): the piece body is a raw stream, not JSON.
+        Route::get('/backup/head', [BackupController::class, 'head'])->name('backup.head');
+        Route::put('/backup/pieces/{seq}', [BackupController::class, 'put'])->whereNumber('seq')->name('backup.pieces.put');
     });
 });

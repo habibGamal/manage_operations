@@ -13,11 +13,12 @@ import (
 
 // deployRun carries the state of one deploy command.
 type deployRun struct {
-	a        *Agent
-	em       *Emitter
-	failures []string
-	exit     int
-	mu       sync.Mutex // serialises output handling (stdout/stderr callbacks)
+	a          *Agent
+	em         *Emitter
+	failures   []string
+	backupNote string // failed backup step, reported in finished.message
+	exit       int
+	mu         sync.Mutex // serialises output handling (stdout/stderr callbacks)
 }
 
 func (d *deployRun) logLine(stream, line string) {
@@ -84,7 +85,7 @@ func (a *Agent) runDeploy(parent context.Context, em *Emitter) Finish {
 	}
 
 	before := a.gitDescribe(ctx)
-	em.Step("backup", "Backup", "skipped")
+	d.backupNote = d.backupStep(ctx)
 
 	// 2. maintenance on. A failure is recorded but the deploy goes on: a broken
 	// app is exactly when an update is needed.
@@ -107,7 +108,14 @@ func (a *Agent) runDeploy(parent context.Context, em *Emitter) Finish {
 		em.Step("deploy_sh", "Running deploy.sh", "skipped")
 	}
 
-	// 5. maintenance off, always.
+	// 5. MariaDB backup settings (protocol 7.2), before the site comes back.
+	{
+		c, cancel := cleanCtx()
+		d.dbConfigStep(c)
+		cancel()
+	}
+
+	// 6. maintenance off, always.
 	{
 		c, cancel := cleanCtx()
 		d.step("maintenance_off", "Disabling maintenance mode", func() (int, error) {
@@ -116,7 +124,7 @@ func (a *Agent) runDeploy(parent context.Context, em *Emitter) Finish {
 		cancel()
 	}
 
-	// 6. health
+	// 7. health
 	var after string
 	{
 		c, cancel := cleanCtx()
@@ -137,6 +145,12 @@ func (a *Agent) runDeploy(parent context.Context, em *Emitter) Finish {
 		if f.ExitCode == 0 {
 			f.ExitCode = 1
 		}
+	}
+	if d.backupNote != "" {
+		if f.Message != "" {
+			f.Message += "; "
+		}
+		f.Message += "backup step failed: " + d.backupNote
 	}
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		f.Message = fmt.Sprintf("deploy exceeded %s timeout; %s", a.DeployTimeout, f.Message)

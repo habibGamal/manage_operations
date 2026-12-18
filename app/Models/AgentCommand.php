@@ -16,7 +16,23 @@ class AgentCommand extends Model
 
     public const TYPE_PING = 'ping';
 
+    public const TYPE_BACKUP_ENABLE = 'backup.enable';
+
+    public const TYPE_BACKUP_DISABLE = 'backup.disable';
+
+    public const TYPE_BACKUP_NOW = 'backup.now';
+
+    public const TYPE_BACKUP_APPLY_CONFIG = 'backup.apply_config';
+
+    /** Types the generic "send command" endpoint accepts (backup.* go through BackupController). */
     public const TYPES = [self::TYPE_DEPLOY, self::TYPE_PING];
+
+    public const BACKUP_TYPES = [
+        self::TYPE_BACKUP_ENABLE,
+        self::TYPE_BACKUP_DISABLE,
+        self::TYPE_BACKUP_NOW,
+        self::TYPE_BACKUP_APPLY_CONFIG,
+    ];
 
     protected $fillable = [
         'app_instance_id',

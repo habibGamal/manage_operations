@@ -37,11 +37,15 @@ type fakeOps struct {
 	onFinished  func(id string)
 	failEvents  int // first N event posts answer 503 after storing nothing
 	revokeAfter int // when >0: after N heartbeats with the current key, rotate the key
+	bk          *fakeBackup
 }
 
 func newFakeOps(t *testing.T) *fakeOps {
 	f := &fakeOps{t: t, s: newSigner(t), secret: "s3cret", events: map[string]map[int]Event{}, order: map[string][]int{}}
 	mux := http.NewServeMux()
+	f.bk = newFakeBackup()
+	mux.HandleFunc("GET /api/agent/v1/backup/head", f.auth(f.bk.head))
+	mux.HandleFunc("PUT /api/agent/v1/backup/pieces/{seq}", f.auth(f.bk.put))
 	mux.HandleFunc("POST /api/agent/v1/enroll", f.enroll)
 	mux.HandleFunc("POST /api/agent/v1/heartbeat", f.auth(f.heartbeat))
 	mux.HandleFunc("GET /api/agent/v1/commands/next", f.auth(f.next))
@@ -246,7 +250,8 @@ func newFakePos(t *testing.T, deploySh string) *fakePos {
 	pos := filepath.Join(root, "pos")
 	os.MkdirAll(shims, 0o755)
 	os.MkdirAll(filepath.Join(pos, "larament"), 0o755)
-	for name, body := range map[string]string{"su": shimSu, "php": shimPhp, "git": shimGit, "curl": shimCurl} {
+	for name, body := range map[string]string{"su": shimSu, "php": shimPhp, "git": shimGit, "curl": shimCurl,
+		"mariadb": shimMariadb, "rc-service": shimRcService} {
 		os.WriteFile(filepath.Join(shims, name), []byte(body), 0o755)
 	}
 	os.WriteFile(filepath.Join(pos, "larament", ".env"),
@@ -309,11 +314,19 @@ func logsOf(evs []Event) []string {
 }
 
 func startAgent(t *testing.T, ops *fakeOps, pos *fakePos) (*Agent, chan error, context.CancelFunc) {
+	return startAgentWith(t, ops, pos, nil)
+}
+
+// startAgentWith lets the test change tunables before the agent runs.
+func startAgentWith(t *testing.T, ops *fakeOps, pos *fakePos, tune func(a *Agent)) (*Agent, chan error, context.CancelFunc) {
 	pos.setURL(ops.srv.URL)
 	a := testAgent(t, ops.srv.URL)
 	a.cfg = nil // force enrollment from the POS .env
 	a.P.PosDir = pos.pos
 	a.RunAsUser = "nobody" // through the su shim
+	if tune != nil {
+		tune(a)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- a.Run(ctx) }()
@@ -405,6 +418,7 @@ func TestIntegrationDeploySuccess(t *testing.T) {
 		{"composer", "started"}, {"composer", "done"},
 		{"migrate", "started"}, {"migrate", "done"},
 		{"deploy_sh", "done"},
+		{"db_config", "skipped"},
 		{"maintenance_off", "started"}, {"maintenance_off", "done"},
 		{"health", "started"}, {"health", "done"},
 	})
@@ -492,6 +506,7 @@ func TestIntegrationDeployFailureStillRunsMaintenanceOff(t *testing.T) {
 		{"composer", "started"}, {"composer", "done"},
 		{"migrate", "started"}, {"migrate", "failed"},
 		{"deploy_sh", "failed"},
+		{"db_config", "skipped"},
 		{"maintenance_off", "started"}, {"maintenance_off", "done"},
 		{"health", "started"}, {"health", "done"},
 	})
