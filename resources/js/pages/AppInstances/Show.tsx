@@ -1,11 +1,21 @@
+import { BackupCard } from '@/components/agent/backup-card';
 import { AgentBadge, CommandStatusBadge } from '@/components/agent/status-badges';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { useFlashToasts } from '@/hooks/use-flash-toasts';
+import { useNow } from '@/hooks/use-now';
 import AppLayout from '@/layouts/app-layout';
 import { COMMAND_TYPE_LABELS, formatDateTime, formatDiskFree, formatDuration, isFinalStatus } from '@/lib/agent';
-import type { AgentStatusPayload, AgentSummary, CommandStatusPayload, CommandSummary } from '@/types/agent';
+import type {
+    AgentStatusPayload,
+    AgentSummary,
+    BackupPieceSummary,
+    BackupStatusPayload,
+    BackupSummary,
+    CommandStatusPayload,
+    CommandSummary,
+} from '@/types/agent';
 import { Head, Link, router } from '@inertiajs/react';
 import { useEcho } from '@laravel/echo-react';
 import { Activity, RefreshCw } from 'lucide-react';
@@ -20,8 +30,15 @@ interface ShowProps {
         last_deploy_formatted: string;
     };
     agent: AgentSummary | null;
+    backup: BackupSummary;
+    pieces: BackupPieceSummary[];
+    chart_pieces: BackupPieceSummary[];
+    server_time: string;
     commands: CommandSummary[];
 }
+
+const LEDGER_LIMIT = 50;
+const CHART_LIMIT = 300;
 
 const STATE_LABELS: Record<string, string> = { idle: 'خامل', busy: 'مشغول' };
 
@@ -30,12 +47,31 @@ export default function Show(props: ShowProps) {
     const [agent, setAgent] = useState<AgentSummary | null>(props.agent);
     const [commands, setCommands] = useState<CommandSummary[]>(props.commands);
     const [sending, setSending] = useState(false);
+    const [backup, setBackup] = useState<BackupSummary>(props.backup);
+    const [pieces, setPieces] = useState<BackupPieceSummary[]>(props.pieces);
+    const [chartPieces, setChartPieces] = useState<BackupPieceSummary[]>(props.chart_pieces);
+    const now = useNow(5000, props.server_time);
 
     useFlashToasts();
 
     const channel = `instances.${instance.id}`;
 
     useEcho<AgentStatusPayload>(channel, '.AgentStatusUpdated', (payload) => setAgent(payload.agent), []);
+
+    useEcho<BackupStatusPayload>(
+        channel,
+        '.BackupStatusUpdated',
+        (payload) => {
+            setBackup(payload.backup);
+
+            const piece = payload.backup.latest_piece;
+            if (!piece) return;
+
+            setPieces((current) => (current.some((p) => p.id === piece.id) ? current : [piece, ...current].slice(0, LEDGER_LIMIT)));
+            setChartPieces((current) => (current.some((p) => p.id === piece.id) ? current : [...current, piece].slice(-CHART_LIMIT)));
+        },
+        [],
+    );
 
     useEcho<CommandStatusPayload>(
         channel,
@@ -124,6 +160,8 @@ export default function Show(props: ShowProps) {
                         )}
                     </CardContent>
                 </Card>
+
+                <BackupCard instanceId={instance.id} backup={backup} pieces={pieces} chartPieces={chartPieces} nowMs={now} hasAgent={agent !== null} />
 
                 <Card>
                     <CardHeader>

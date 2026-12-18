@@ -3,6 +3,7 @@
 namespace App\Services\Agent;
 
 use App\Events\AgentStatusUpdated;
+use App\Events\BackupStatusUpdated;
 use App\Events\CommandEventsAppended;
 use App\Events\CommandStatusChanged;
 use App\Models\Agent;
@@ -20,6 +21,12 @@ class AgentBroadcaster
     public function agentStatus(Agent $agent): void
     {
         $this->safely(fn () => AgentStatusUpdated::dispatch($agent, $agent->app_instance_id));
+    }
+
+    /** @param array<string, mixed> $summary */
+    public function backupStatus(int $instanceId, array $summary): void
+    {
+        $this->safely(fn () => BackupStatusUpdated::dispatch($instanceId, $summary));
     }
 
     public function commandStatus(AgentCommand $command): void

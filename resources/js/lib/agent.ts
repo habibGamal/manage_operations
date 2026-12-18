@@ -15,12 +15,19 @@ export const COMMAND_STATUS_LABELS: Record<CommandStatus, string> = {
 export const COMMAND_TYPE_LABELS: Record<string, string> = {
     deploy: 'تحديث النظام',
     ping: 'اختبار الاتصال',
+    'backup.enable': 'تفعيل النسخ الاحتياطي',
+    'backup.disable': 'إيقاف النسخ الاحتياطي',
+    'backup.now': 'نسخ احتياطي فوري',
+    'backup.apply_config': 'إعادة تشغيل قاعدة البيانات لتفعيل النسخ',
 };
 
-export const MAIN_DEPLOY_STEPS = ['backup', 'maintenance_on', 'pull', 'deploy_sh', 'maintenance_off', 'health'];
+export const MAIN_DEPLOY_STEPS = ['backup', 'maintenance_on', 'pull', 'deploy_sh', 'db_config', 'maintenance_off', 'health'];
 
 const STEP_LABELS: Record<string, string> = {
     backup: 'نسخ احتياطي',
+    db_config: 'ضبط إعدادات قاعدة البيانات',
+    db_restart: 'إعادة تشغيل قاعدة البيانات',
+    db_verify: 'التحقق من إعدادات قاعدة البيانات',
     maintenance_on: 'تفعيل وضع الصيانة',
     pull: 'سحب التحديثات',
     deploy_sh: 'تنفيذ سكربت التحديث',
@@ -99,7 +106,7 @@ export function reduceSteps(events: CommandEvent[]): Step[] {
     return steps;
 }
 
-/** Share of the six main deploy steps that are finished, 0-100. */
+/** Share of the main deploy steps that are finished, 0-100. */
 export function deployProgress(steps: Step[], status: CommandStatus): number {
     if (status === 'succeeded') return 100;
 

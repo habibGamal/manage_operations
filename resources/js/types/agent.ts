@@ -63,3 +63,50 @@ export interface CommandEventsPayload {
     events: CommandEvent[];
     last_seq: number;
 }
+
+export type BackupHealthColor = 'green' | 'yellow' | 'red' | 'grey';
+
+export type BackupAgentState = 'off' | 'needs_restart' | 'active' | 'error' | 'chain_mismatch';
+
+export interface BackupPieceSummary {
+    id: number;
+    epoch: string;
+    seq: number;
+    binlog_file: string;
+    gtid_from: string;
+    gtid_to: string;
+    /** compressed bytes as uploaded */
+    size: number;
+    /** bytes before compression */
+    raw_size: number;
+    sha256: string;
+    received_at: string | null;
+}
+
+export interface BackupSummary {
+    instance_id: number;
+    health: BackupHealthColor;
+    reason: string;
+    enabled: boolean;
+    interval_minutes: number;
+    epoch: string | null;
+    agent_online: boolean;
+    has_agent: boolean;
+    state: BackupAgentState | string | null;
+    last_seq: number;
+    last_piece_at: string | null;
+    last_confirmed_seq: number | null;
+    last_confirmed_at: string | null;
+    waiting_pieces: number;
+    oldest_waiting_minutes: number;
+    current_upload: { seq: number; percent: number; kbps: number } | null;
+    binlog_file: string | null;
+    binlog_disk_mb: number | null;
+    last_error: string | null;
+    latest_piece: BackupPieceSummary | null;
+}
+
+export interface BackupStatusPayload {
+    instance_id: number;
+    backup: BackupSummary;
+}

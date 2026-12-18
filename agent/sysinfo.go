@@ -177,7 +177,7 @@ func (a *Agent) buildHeartbeat(ctx context.Context) map[string]any {
 		"disk_free_mb":       a.diskFreeMB(),
 		"mariadb":            a.mariadbState(ctx),
 		"uptime_seconds":     a.uptimeSeconds(),
-		"backup":             map[string]any{"enabled": false},
+		"backup":             a.backupHeartbeat(),
 	}
 }
 
@@ -211,6 +211,7 @@ func (a *Agent) heartbeatLoop(ctx context.Context) {
 		a.mu.Lock()
 		busy := a.busy
 		a.mu.Unlock()
+		busy = busy || a.bk.uploading() // 7.8: uploading pieces counts as busy (fast heartbeat)
 		wait := hb
 		if busy {
 			wait = busyHb

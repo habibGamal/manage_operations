@@ -13,4 +13,5 @@ Schedule::call(function () {
     app(\App\Services\Agent\CommandQueue::class)->sweepInstance();
     app(\App\Services\Agent\CommandQueue::class)->failStaleRunning();
     app(\App\Services\Agent\AgentPresence::class)->announceOffline();
+    app(\App\Services\Backup\BackupStatus::class)->refreshHealth();
 })->name('agent-maintenance')->everyMinute()->withoutOverlapping();

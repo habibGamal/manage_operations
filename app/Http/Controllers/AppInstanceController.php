@@ -4,6 +4,8 @@ namespace App\Http\Controllers;
 
 use App\Models\AgentCommand;
 use App\Models\AppInstance;
+use App\Models\BackupPiece;
+use App\Services\Backup\BackupStatus;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Http;
@@ -17,9 +19,15 @@ class AppInstanceController extends Controller
     /**
      * Display the app instances management page
      */
-    public function index(): Response
+    public function index(BackupStatus $backups): Response
     {
-        $instances = AppInstance::with('agent')->orderBy('app_name')->get()->map(function ($instance) {
+        // newest stored piece per instance, in one query
+        $latestPieces = BackupPiece::query()
+            ->whereIn('id', BackupPiece::query()->selectRaw('max(id)')->groupBy('app_instance_id'))
+            ->get()
+            ->keyBy('app_instance_id');
+
+        $instances = AppInstance::with(['agent', 'backupSetting'])->orderBy('app_name')->get()->map(function ($instance) use ($backups, $latestPieces) {
             return [
                 'id' => $instance->id,
                 'app_id' => $instance->app_id,
@@ -35,10 +43,12 @@ class AppInstanceController extends Controller
                 'description' => $instance->description,
                 'server_info' => $instance->server_info,
                 'agent' => $instance->agent?->summary(),
+                'backup' => $backups->summary($instance, $latestPieces->get($instance->id), true),
             ];
         });
 
         return Inertia::render('AppInstances/Index', [
+            'server_time' => now()->toIso8601String(),
             'instances' => $instances,
         ]);
     }
@@ -46,9 +56,9 @@ class AppInstanceController extends Controller
     /**
      * Instance detail: agent card and update history.
      */
-    public function show(AppInstance $instance): Response
+    public function show(AppInstance $instance, BackupStatus $backups): Response
     {
-        $instance->load('agent');
+        $instance->load(['agent', 'backupSetting']);
 
         return Inertia::render('AppInstances/Show', [
             'instance' => [
@@ -59,6 +69,21 @@ class AppInstanceController extends Controller
                 'last_deploy_formatted' => $instance->getLastDeployFormatted(),
             ],
             'agent' => $instance->agent?->summary(),
+            'backup' => $backups->summary($instance),
+            'pieces' => $instance->backupPieces()
+                ->orderByDesc('id')
+                ->limit(50)
+                ->get()
+                ->map(fn (BackupPiece $p) => $p->summary())
+                ->all(),
+            'chart_pieces' => $instance->backupPieces()
+                ->where('received_at', '>=', now()->subDay())
+                ->orderBy('id')
+                ->limit(300)
+                ->get()
+                ->map(fn (BackupPiece $p) => $p->summary())
+                ->all(),
+            'server_time' => now()->toIso8601String(),
             'commands' => $instance->commands()
                 ->with('issuer')
                 ->latest('issued_at')

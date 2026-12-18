@@ -206,3 +206,165 @@ OpenRC supervisor restarts it on the new binary.
 - `deploy.sh` (POS repo) downloads a pinned agent version, checks its pinned SHA-256, installs it, and
   installs and starts the service if missing. When `TURBO_AGENT=1` it only replaces the binary file and
   does not restart the service.
+
+## 7. Backup (protocol v1.1)
+
+Continuous backup of the POS database `turbo_db` (the name comes from `DB_DATABASE` in the POS `.env`)
+by shipping MariaDB binary log files ("pieces"). Only this database is backed up; other databases on
+the VM are ignored. Full copies, restore and the shadow database come in the next step and are not part
+of v1.1.
+
+### 7.1 Switching backup on and off
+
+New signed command types (all `args` as listed):
+
+| type | args | what the agent does |
+| --- | --- | --- |
+| `backup.enable` | `{"interval_minutes": 30}` | Sets `backup.enabled = true` and the interval in its config. Starts a **new epoch** (`epoch` = the command id). If the binary log is not active yet, the state becomes `needs_restart` |
+| `backup.disable` | `{}` | Sets `backup.enabled = false`. Stops making pieces. Does not change MariaDB settings |
+| `backup.now` | `{}` | Closes the current binlog file and uploads all waiting pieces now (only when `active`) |
+| `backup.apply_config` | `{}` | Writes the MariaDB settings (7.2) and restarts MariaDB immediately. Steps: `db_config`, `db_restart`, `db_verify` |
+
+All of them finish `succeeded` with a short `message` (or `failed` with the reason). The new state shows
+in the next heartbeat.
+
+### 7.2 MariaDB settings
+
+The agent writes `/etc/my.cnf.d/turbo-backup.cnf`:
+
+```ini
+[mariadb]
+server_id = 1
+log_bin = /var/lib/mysql/binlog
+binlog_format = ROW
+sync_binlog = 1
+binlog_do_db = turbo_db
+max_binlog_size = 64M
+binlog_expire_logs_seconds = 1209600
+```
+
+`binlog_do_db` uses the `DB_DATABASE` value. The settings need a MariaDB restart
+(`rc-service mariadb restart`). This happens:
+
+- in `backup.apply_config` (the "restart now" button), or
+- automatically during the next `deploy` while backup is enabled and the binary log is not active: a new
+  step `db_config` runs after `deploy_sh` and before `maintenance_off` (write file, restart, verify).
+  When backup is off or already active, the step is `skipped`.
+
+Verify = `SELECT @@log_bin, @@binlog_format, @@sync_binlog` returns `1`, `ROW`, `1`. The agent talks to
+MariaDB as root through the local socket with the `mariadb` client (`mariadb -N -B -e '...'`).
+
+### 7.3 Backup states (agent)
+
+`off` (disabled) · `needs_restart` (enabled, binlog not active) · `active` · `error` (last attempt
+failed; retried with backoff) · `chain_mismatch` (receipt chain differs; agent stops uploading until a
+new epoch is started by `backup.enable`).
+
+### 7.4 Making pieces
+
+While `active`, every `interval_minutes` (and on `backup.now`, and as the `backup` step of `deploy`):
+
+1. `FLUSH BINARY LOGS` closes the current file.
+2. `SHOW BINARY LOGS` lists files; every file except the last one is closed.
+3. Each closed file not yet acknowledged and created in this epoch is a piece, sent in order. The first
+   piece of an epoch is the first file that was opened after the epoch started (the agent runs
+   `FLUSH BINARY LOGS` when the epoch starts and remembers the new file name as `epoch_first_file`).
+4. `gtid_from` = the GTID list at the start of the file, `gtid_to` = the GTID list at the start of the
+   next file. Both come from the `Gtid_list` event (`SHOW BINLOG EVENTS IN '<file>' LIMIT 5`, the `Info`
+   column, for example `[0-1-88213]`; an empty list is `[]`). So piece N's `gtid_to` always equals piece
+   N+1's `gtid_from`.
+5. The file is gzip-compressed into memory or a temp file. `sha256` is the hex SHA-256 of the
+   **compressed bytes as uploaded**.
+
+### 7.5 Upload and receipt
+
+`PUT /backup/pieces/{seq}` with the compressed bytes as the body (`Content-Type:
+application/octet-stream`) and these headers:
+
+| header | value |
+| --- | --- |
+| `X-Backup-Epoch` | the epoch id |
+| `X-Piece-Sha256` | hex SHA-256 of the body |
+| `X-Binlog-File` | for example `binlog.000318` |
+| `X-Gtid-From`, `X-Gtid-To` | GTID lists, for example `[0-1-88213]` |
+| `X-Raw-Size` | size of the file before compression |
+| `X-Prev-Chain` | the agent's chain value after piece `seq - 1` (empty for seq 1) |
+
+`seq` starts at 1 in every epoch.
+
+Server checks, in order:
+
+1. The epoch is the instance's current backup epoch (set when it issued `backup.enable`). Otherwise
+   `409 {"error":"wrong_epoch","epoch":"<current>"}`.
+2. The body's SHA-256 equals `X-Piece-Sha256`. Otherwise `422 {"error":"sha_mismatch"}`.
+3. If `seq` is already stored: same sha → `200` with the same receipt and `"status":"already_stored"`;
+   different sha → `409 {"error":"seq_conflict"}`.
+4. `seq` = last stored seq + 1. Otherwise `409 {"error":"unexpected_seq","expected_seq":N}`.
+5. For seq > 1: `X-Gtid-From` equals the previous piece's `gtid_to`, and `X-Prev-Chain` equals the
+   server's chain after seq − 1. Otherwise `409 {"error":"gtid_gap"}` or `409 {"error":"chain_mismatch"}`.
+
+Then it stores the body at `{backup_root}/{app_id}/{epoch}/pieces/{seq:08d}-{binlog_file}.gz`, computes
+
+`chain_seq = hex(sha256(chain_{seq-1} + sha256_seq))` (string concatenation of the two hex strings;
+`chain_0` is the empty string),
+
+saves the ledger row and answers `201`:
+
+```json
+{ "seq": 247, "sha256": "b41c…", "chain": "9f3a…", "status": "stored", "received_at": "2026-12-18T14:00:06Z" }
+```
+
+The agent computes the same chain itself. Equal → the piece is **confirmed**: it records it in its
+ledger (`/var/lib/turbo-agent/backup-ledger.json`). Different → state `chain_mismatch`, an `error`
+heartbeat and no more uploads.
+
+On `unexpected_seq` the agent asks for the head (7.6). If the server is behind, it resends from the
+server's next seq if it still has those files; if it no longer has them, state `error` with the message
+"pieces missing, a new epoch is needed".
+
+### 7.6 Head
+
+`GET /backup/head` → `{"enabled": true, "epoch": "…", "interval_minutes": 30, "last_seq": 246,
+"last_chain": "…", "last_gtid_to": "[0-1-88213]"}` (`epoch` null when never enabled). The agent calls it on
+start and after any 409, and compares with its ledger before sending anything.
+
+`enabled` and `interval_minutes` here are the server's wish; if they differ from the agent's config
+(for example a `backup.enable` command was lost), the agent follows the server.
+
+### 7.7 Local clean-up
+
+A binlog file is purged (`PURGE BINARY LOGS TO '<next file>'`) only when it is confirmed **and** older
+than 7 days. `binlog_expire_logs_seconds` (14 days) is only a safety net. When a file that is not
+confirmed is older than 10 days, the heartbeat `last_error` warns about it.
+
+### 7.8 Heartbeat `backup` object
+
+```json
+"backup": {
+  "enabled": true,
+  "state": "active",
+  "epoch": "9f1d6c1e-…",
+  "interval_minutes": 30,
+  "last_confirmed_seq": 247,
+  "last_confirmed_at": "2026-12-18T14:00:06Z",
+  "waiting_pieces": 0,
+  "oldest_waiting_minutes": 0,
+  "current_upload": { "seq": 248, "percent": 60, "kbps": 120 },
+  "binlog_file": "binlog.000319",
+  "binlog_disk_mb": 220,
+  "last_error": null
+}
+```
+
+`current_upload` is null when nothing is uploading. While uploading, the agent sends the busy
+heartbeat (every 5 s).
+
+### 7.9 Deploy integration
+
+- Step `backup` (section 5, step 1): when backup is `active`, run 7.4 and wait up to 120 s for receipts.
+  `done` when all pieces are confirmed, `failed` otherwise. A failed `backup` step does **not** stop the
+  update and does not make it `failed`; the `finished.message` mentions it. When backup is not active the
+  step is `skipped`.
+- Step `db_config` (7.2): after `deploy_sh`, before `maintenance_off`.
+- If the epoch started while the binary log was not active, `epoch_first_file` is set right after the
+  restart that activates it (the agent runs `FLUSH BINARY LOGS` then).
