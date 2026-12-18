@@ -1,9 +1,13 @@
 import '../css/app.css';
 
 import { createInertiaApp } from '@inertiajs/react';
+import { configureEcho } from '@laravel/echo-react';
 import { resolvePageComponent } from 'laravel-vite-plugin/inertia-helpers';
 import { createRoot } from 'react-dom/client';
 import { initializeTheme } from './hooks/use-appearance';
+
+// Live updates over Laravel Reverb (private channels, authorised via /broadcasting/auth).
+configureEcho({ broadcaster: 'reverb' });
 
 const appName = import.meta.env.VITE_APP_NAME || 'Laravel';
 

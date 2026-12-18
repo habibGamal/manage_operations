@@ -4,8 +4,8 @@ namespace App\Models;
 
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
-use Illuminate\Database\Eloquent\Casts\Attribute;
-use Carbon\Carbon;
+use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\Relations\HasOne;
 
 class AppInstance extends Model
 {
@@ -34,12 +34,22 @@ class AppInstance extends Model
         'is_active' => 'boolean',
     ];
 
+    public function agent(): HasOne
+    {
+        return $this->hasOne(Agent::class);
+    }
+
+    public function commands(): HasMany
+    {
+        return $this->hasMany(AgentCommand::class);
+    }
+
     /**
      * Get the status color for display
      */
     public function getStatusColorAttribute(): string
     {
-        return match($this->status) {
+        return match ($this->status) {
             'running' => 'green',
             'maintenance' => 'yellow',
             'stopped' => 'red',
@@ -53,7 +63,7 @@ class AppInstance extends Model
      */
     public function getLastPingFormatted(): string
     {
-        if (!$this->last_ping_at) {
+        if (! $this->last_ping_at) {
             return 'Never';
         }
 
@@ -65,7 +75,7 @@ class AppInstance extends Model
      */
     public function getLastDeployFormatted(): string
     {
-        if (!$this->last_deploy_at) {
+        if (! $this->last_deploy_at) {
             return 'Never deployed';
         }
 
@@ -77,7 +87,7 @@ class AppInstance extends Model
      */
     public function isOnline(): bool
     {
-        if (!$this->last_ping_at) {
+        if (! $this->last_ping_at) {
             return false;
         }
 

@@ -15,6 +15,8 @@ pest()->extend(Tests\TestCase::class)
     ->use(Illuminate\Foundation\Testing\RefreshDatabase::class)
     ->in('Feature');
 
+pest()->use(Tests\Feature\Agent\InteractsWithAgents::class)->in('Feature/Agent');
+
 /*
 |--------------------------------------------------------------------------
 | Expectations

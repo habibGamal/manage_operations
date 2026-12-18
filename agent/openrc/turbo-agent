@@ -1,0 +1,27 @@
+#!/sbin/openrc-run
+# OpenRC service for the Turbo management agent (Alpine).
+# Install: cp openrc/turbo-agent /etc/init.d/turbo-agent && chmod +x /etc/init.d/turbo-agent
+#          rc-update add turbo-agent default && rc-service turbo-agent start
+
+name="turbo-agent"
+description="Turbo POS management agent"
+
+supervisor="supervise-daemon"
+command="/usr/local/bin/turbo-agent"
+command_args="run"
+
+# Restart forever, 5 seconds after every exit (also after the deliberate
+# exit 0 the agent does when its own binary was replaced by a deploy).
+respawn_delay=5
+respawn_max=0
+
+# The agent writes /var/log/turbo-agent.log itself (rotated at 10 MB, 3 kept);
+# this file only catches Go panics and other raw stderr.
+export TURBO_AGENT_STDERR=0
+output_log="/var/log/turbo-agent.out"
+error_log="/var/log/turbo-agent.err"
+
+depend() {
+	need net
+	after mariadb
+}

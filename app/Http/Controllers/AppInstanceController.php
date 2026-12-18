@@ -2,9 +2,10 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\AgentCommand;
 use App\Models\AppInstance;
-use Illuminate\Http\Request;
 use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Validation\Rule;
@@ -18,7 +19,7 @@ class AppInstanceController extends Controller
      */
     public function index(): Response
     {
-        $instances = AppInstance::orderBy('app_name')->get()->map(function ($instance) {
+        $instances = AppInstance::with('agent')->orderBy('app_name')->get()->map(function ($instance) {
             return [
                 'id' => $instance->id,
                 'app_id' => $instance->app_id,
@@ -33,11 +34,38 @@ class AppInstanceController extends Controller
                 'auto_deploy' => $instance->auto_deploy,
                 'description' => $instance->description,
                 'server_info' => $instance->server_info,
+                'agent' => $instance->agent?->summary(),
             ];
         });
 
         return Inertia::render('AppInstances/Index', [
             'instances' => $instances,
+        ]);
+    }
+
+    /**
+     * Instance detail: agent card and update history.
+     */
+    public function show(AppInstance $instance): Response
+    {
+        $instance->load('agent');
+
+        return Inertia::render('AppInstances/Show', [
+            'instance' => [
+                'id' => $instance->id,
+                'app_id' => $instance->app_id,
+                'app_name' => $instance->app_name,
+                'external_url' => $instance->external_url,
+                'last_deploy_formatted' => $instance->getLastDeployFormatted(),
+            ],
+            'agent' => $instance->agent?->summary(),
+            'commands' => $instance->commands()
+                ->with('issuer')
+                ->latest('issued_at')
+                ->limit(30)
+                ->get()
+                ->map(fn (AgentCommand $c) => $c->summary())
+                ->all(),
         ]);
     }
 
@@ -111,7 +139,7 @@ class AppInstanceController extends Controller
     public function deploy(AppInstance $instance): JsonResponse
     {
         try {
-            $url = rtrim($instance->internal_url ?: $instance->external_url, '/') . '/api/management/deploy';
+            $url = rtrim($instance->internal_url ?: $instance->external_url, '/').'/api/management/deploy';
 
             $response = Http::timeout(120)
                 ->withHeaders(['X-Management-Key' => $instance->management_secret_key])
@@ -129,7 +157,7 @@ class AppInstanceController extends Controller
 
             return response()->json([
                 'success' => false,
-                'message' => 'Deployment failed: ' . $response->json('message', 'Unknown error'),
+                'message' => 'Deployment failed: '.$response->json('message', 'Unknown error'),
             ], 400);
 
         } catch (\Exception $e) {
@@ -140,7 +168,7 @@ class AppInstanceController extends Controller
 
             return response()->json([
                 'success' => false,
-                'message' => 'Deployment failed: ' . $e->getMessage(),
+                'message' => 'Deployment failed: '.$e->getMessage(),
             ], 500);
         }
     }
@@ -151,7 +179,7 @@ class AppInstanceController extends Controller
     public function stop(AppInstance $instance): JsonResponse
     {
         try {
-            $url = rtrim($instance->internal_url ?: $instance->external_url, '/') . '/api/management/stop';
+            $url = rtrim($instance->internal_url ?: $instance->external_url, '/').'/api/management/stop';
 
             $response = Http::timeout(30)
                 ->withHeaders(['X-Management-Key' => $instance->management_secret_key])
@@ -169,7 +197,7 @@ class AppInstanceController extends Controller
 
             return response()->json([
                 'success' => false,
-                'message' => 'Failed to stop instance: ' . $response->json('message', 'Unknown error'),
+                'message' => 'Failed to stop instance: '.$response->json('message', 'Unknown error'),
             ], 400);
 
         } catch (\Exception $e) {
@@ -180,7 +208,7 @@ class AppInstanceController extends Controller
 
             return response()->json([
                 'success' => false,
-                'message' => 'Failed to stop instance: ' . $e->getMessage(),
+                'message' => 'Failed to stop instance: '.$e->getMessage(),
             ], 500);
         }
     }
@@ -191,7 +219,7 @@ class AppInstanceController extends Controller
     public function start(AppInstance $instance): JsonResponse
     {
         try {
-            $url = rtrim($instance->internal_url ?: $instance->external_url, '/') . '/api/management/start';
+            $url = rtrim($instance->internal_url ?: $instance->external_url, '/').'/api/management/start';
 
             $response = Http::timeout(30)
                 ->withHeaders(['X-Management-Key' => $instance->management_secret_key])
@@ -209,7 +237,7 @@ class AppInstanceController extends Controller
 
             return response()->json([
                 'success' => false,
-                'message' => 'Failed to start instance: ' . $response->json('message', 'Unknown error'),
+                'message' => 'Failed to start instance: '.$response->json('message', 'Unknown error'),
             ], 400);
 
         } catch (\Exception $e) {
@@ -220,7 +248,7 @@ class AppInstanceController extends Controller
 
             return response()->json([
                 'success' => false,
-                'message' => 'Failed to start instance: ' . $e->getMessage(),
+                'message' => 'Failed to start instance: '.$e->getMessage(),
             ], 500);
         }
     }
@@ -236,7 +264,7 @@ class AppInstanceController extends Controller
         ]);
 
         try {
-            $url = rtrim($instance->internal_url ?: $instance->external_url, '/') . '/api/management/custom-script';
+            $url = rtrim($instance->internal_url ?: $instance->external_url, '/').'/api/management/custom-script';
 
             $response = Http::timeout(120)
                 ->withHeaders(['X-Management-Key' => $instance->management_secret_key])
@@ -252,7 +280,7 @@ class AppInstanceController extends Controller
 
             return response()->json([
                 'success' => false,
-                'message' => 'Custom script execution failed: ' . $response->json('message', 'Unknown error'),
+                'message' => 'Custom script execution failed: '.$response->json('message', 'Unknown error'),
             ], 400);
 
         } catch (\Exception $e) {
@@ -264,7 +292,7 @@ class AppInstanceController extends Controller
 
             return response()->json([
                 'success' => false,
-                'message' => 'Custom script execution failed: ' . $e->getMessage(),
+                'message' => 'Custom script execution failed: '.$e->getMessage(),
             ], 500);
         }
     }
@@ -275,7 +303,7 @@ class AppInstanceController extends Controller
     public function status(AppInstance $instance): JsonResponse
     {
         try {
-            $url = rtrim($instance->internal_url ?: $instance->external_url, '/') . '/api/management/status';
+            $url = rtrim($instance->internal_url ?: $instance->external_url, '/').'/api/management/status';
 
             $response = Http::timeout(10)
                 ->withHeaders(['X-Management-Key' => $instance->management_secret_key])
@@ -298,7 +326,7 @@ class AppInstanceController extends Controller
 
             return response()->json([
                 'success' => false,
-                'message' => 'Failed to get status: ' . $response->json('message', 'Unknown error'),
+                'message' => 'Failed to get status: '.$response->json('message', 'Unknown error'),
             ], 400);
 
         } catch (\Exception $e) {
@@ -309,7 +337,7 @@ class AppInstanceController extends Controller
 
             return response()->json([
                 'success' => false,
-                'message' => 'Failed to get status: ' . $e->getMessage(),
+                'message' => 'Failed to get status: '.$e->getMessage(),
             ], 500);
         }
     }
