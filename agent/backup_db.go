@@ -71,6 +71,16 @@ func myCnfContent(dbName, binlogDir string) string {
 // sql runs one statement through the mariadb client (root, local socket) and
 // returns its stdout lines (tab separated columns, no header).
 func (a *Agent) sql(ctx context.Context, query string) ([]string, error) {
+	rel, err := a.dbAcquire(ctx) // never overlaps a dump (8.2)
+	if err != nil {
+		return nil, err
+	}
+	defer rel()
+	return a.sqlNoLock(ctx, query)
+}
+
+// sqlNoLock is sql for callers that hold the MariaDB mutex themselves.
+func (a *Agent) sqlNoLock(ctx context.Context, query string) ([]string, error) {
 	c, cancel := context.WithTimeout(ctx, sqlTimeout)
 	defer cancel()
 	var out, errs []string

@@ -1,4 +1,5 @@
 import { BackupChart } from '@/components/agent/backup-chart';
+import { BackupFullSection } from '@/components/agent/backup-full-section';
 import { HealthDot } from '@/components/agent/backup-indicator';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -28,6 +29,7 @@ import { useState } from 'react';
 
 interface BackupCardProps {
     instanceId: number;
+    shopName: string;
     backup: BackupSummary;
     pieces: BackupPieceSummary[];
     chartPieces: BackupPieceSummary[];
@@ -37,7 +39,7 @@ interface BackupCardProps {
 
 type Confirm = 'enable' | 'disable' | 'restart' | null;
 
-export function BackupCard({ instanceId, backup, pieces, chartPieces, nowMs, hasAgent }: BackupCardProps) {
+export function BackupCard({ instanceId, shopName, backup, pieces, chartPieces, nowMs, hasAgent }: BackupCardProps) {
     const [interval, setIntervalMinutes] = useState<number>(backup.interval_minutes);
     const [confirm, setConfirm] = useState<Confirm>(null);
     const [sending, setSending] = useState(false);
@@ -175,6 +177,8 @@ export function BackupCard({ instanceId, backup, pieces, chartPieces, nowMs, has
                         {backup.last_error}
                     </div>
                 )}
+
+                <BackupFullSection instanceId={instanceId} shopName={shopName} backup={backup} hasAgent={hasAgent} />
 
                 <div className="space-y-2">
                     <h3 className="text-sm font-medium">أحجام النسخ خلال آخر 24 ساعة</h3>

@@ -104,6 +104,68 @@ export interface BackupSummary {
     binlog_disk_mb: number | null;
     last_error: string | null;
     latest_piece: BackupPieceSummary | null;
+    // protocol 8
+    full_every_days: number;
+    full_hour: number;
+    db_name: string | null;
+    last_full: { kind: string; id: string; made_at: string | null; size: number } | null;
+    next_full_at: string | null;
+    full_upload: { kind: string; id: string; chunk: number; chunks: number; percent: number; kbps: number } | null;
+    fulls: BackupFullSummary[];
+    restores: BackupRestoreSummary[];
+    restore_window: { from: string } | null;
+    shadow: BackupShadowSummary | null;
+}
+
+export type BackupFullStatus = 'uploading' | 'complete' | 'failed';
+
+export interface BackupFullSummary {
+    id: string;
+    kind: 'db' | 'files';
+    status: BackupFullStatus;
+    epoch: string;
+    size: number;
+    raw_size: number;
+    chunks: number;
+    chunks_received: number;
+    binlog_file: string;
+    binlog_pos: number;
+    gtid_pos: string;
+    sha256: string;
+    made_at: string | null;
+    received_at: string | null;
+}
+
+export type BackupRestoreStatus = 'building' | 'ready' | 'failed' | 'sent' | 'restored' | 'expired';
+
+export interface BackupRestoreSummary {
+    id: string;
+    target_at: string | null;
+    backup_full_id: string | null;
+    last_seq: number | null;
+    size: number | null;
+    sha256: string | null;
+    status: BackupRestoreStatus;
+    error: string | null;
+    created_by: string | null;
+    created_at: string | null;
+    restored_at: string | null;
+    downloadable: boolean;
+}
+
+export type BackupShadowState = 'off' | 'building' | 'in_sync' | 'behind' | 'error';
+
+export interface BackupShadowSummary {
+    enabled: boolean;
+    state: BackupShadowState;
+    database: string;
+    base_full_id: string | null;
+    applied_seq: number | null;
+    applied_gtid: string | null;
+    applied_at: string | null;
+    built_at: string | null;
+    waiting_pieces: number;
+    error: string | null;
 }
 
 export interface BackupStatusPayload {

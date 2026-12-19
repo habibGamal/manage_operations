@@ -71,7 +71,7 @@ test('head of an instance that never enabled backup', function () {
     $this->getJson('/api/agent/v1/backup/head', $this->bearer($key))
         ->assertOk()
         ->assertExactJson([
-            'enabled' => false, 'epoch' => null, 'interval_minutes' => 30,
+            'enabled' => false, 'epoch' => null, 'interval_minutes' => 30, 'full_every_days' => 7, 'full_hour' => 3,
             'last_seq' => 0, 'last_chain' => '', 'last_gtid_to' => '',
         ]);
 });
@@ -83,7 +83,7 @@ test('head reports the last stored piece of the current epoch', function () {
     $this->getJson('/api/agent/v1/backup/head', $this->bearer($key))
         ->assertOk()
         ->assertExactJson([
-            'enabled' => true, 'epoch' => 'epoch-1', 'interval_minutes' => 30,
+            'enabled' => true, 'epoch' => 'epoch-1', 'interval_minutes' => 30, 'full_every_days' => 7, 'full_hour' => 3,
             'last_seq' => 1, 'last_chain' => BK_CHAIN1, 'last_gtid_to' => '[0-1-200]',
         ]);
 });

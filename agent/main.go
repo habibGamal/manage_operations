@@ -20,7 +20,7 @@ func main() { os.Exit(realMain(os.Args[1:], os.Stdout, os.Stderr)) }
 func usage(w io.Writer) {
 	fmt.Fprintln(w, "usage: turbo-agent <run|enroll|status|version> [flags]")
 	fmt.Fprintln(w, "flags: --config --state-dir --pos-dir --log --binary (env TURBO_AGENT_CONFIG, _STATE_DIR, _POS_DIR, _LOG, _BIN)")
-	fmt.Fprintln(w, "       --mycnf-dir --mariadb-bin --binlog-dir --db-restart-cmd (env TURBO_AGENT_MYCNF_DIR, _MARIADB, _BINLOG_DIR, _DB_RESTART)")
+	fmt.Fprintln(w, "       --mycnf-dir --mariadb-bin --mariadb-dump-bin --binlog-dir --db-restart-cmd\n       (env TURBO_AGENT_MYCNF_DIR, _MARIADB, _MARIADB_DUMP, _BINLOG_DIR, _DB_RESTART)")
 }
 
 func realMain(args []string, stdout, stderr io.Writer) int {

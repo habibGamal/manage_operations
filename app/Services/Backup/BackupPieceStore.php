@@ -2,6 +2,7 @@
 
 namespace App\Services\Backup;
 
+use App\Jobs\ShadowApply;
 use App\Models\Agent;
 use App\Models\AppInstance;
 use App\Models\BackupPiece;
@@ -42,6 +43,8 @@ class BackupPieceStore
             'enabled' => (bool) $setting?->enabled,
             'epoch' => $setting?->epoch,
             'interval_minutes' => $setting?->interval_minutes ?? BackupSetting::DEFAULT_INTERVAL,
+            'full_every_days' => $setting?->full_every_days ?? BackupSetting::DEFAULT_FULL_EVERY_DAYS,
+            'full_hour' => $setting?->full_hour ?? BackupSetting::DEFAULT_FULL_HOUR,
             'last_seq' => $last?->seq ?? 0,
             'last_chain' => $last?->chain ?? '',
             'last_gtid_to' => $last?->gtid_to ?? '',
@@ -190,6 +193,11 @@ class BackupPieceStore
 
         if ($stored !== null) {
             $this->status->publish($instance);
+
+            // Replay the new piece into the shadow database (only once it has been built).
+            if (ShadowDatabase::enabled() && BackupSetting::query()->where('app_instance_id', $instance->id)->whereNotNull('shadow_base_full_id')->exists()) {
+                ShadowApply::dispatch($instance->id);
+            }
         }
 
         return $reply;

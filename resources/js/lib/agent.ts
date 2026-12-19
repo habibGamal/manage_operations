@@ -19,6 +19,8 @@ export const COMMAND_TYPE_LABELS: Record<string, string> = {
     'backup.disable': 'إيقاف النسخ الاحتياطي',
     'backup.now': 'نسخ احتياطي فوري',
     'backup.apply_config': 'إعادة تشغيل قاعدة البيانات لتفعيل النسخ',
+    'backup.full_now': 'نسخة كاملة فورية',
+    'backup.restore': 'استعادة قاعدة البيانات',
 };
 
 export const MAIN_DEPLOY_STEPS = ['backup', 'maintenance_on', 'pull', 'deploy_sh', 'db_config', 'maintenance_off', 'health'];

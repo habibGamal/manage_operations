@@ -122,6 +122,12 @@ type Agent struct {
 	DBVerifyTimeout   time.Duration // wait for MariaDB after the restart
 	DBVerifyDelay     time.Duration
 	IntervalOverride  time.Duration // tests: replaces interval_minutes
+	FullChunkSize     int64         // 8 MiB unless a test sets it
+	FullOff           bool          // tests: never start a full copy by schedule
+	FullMaxFails      int           // consecutive upload failures before a copy waits for the scheduler
+	FullStartWait     time.Duration // how long backup.full_now waits for the dump
+	RestoreTimeout    time.Duration // whole backup.restore
+	RestoreDLFails    int           // consecutive download failures before backup.restore gives up
 	UploadHTTP        *http.Client  // tests; default has no overall timeout
 	bk                *backupState
 
@@ -163,6 +169,10 @@ func NewAgent(p Paths, log *Logger, version string) *Agent {
 		UploadTimeout:      15 * time.Minute,
 		DBVerifyTimeout:    90 * time.Second,
 		DBVerifyDelay:      2 * time.Second,
+		FullMaxFails:       30,
+		FullStartWait:      30 * time.Minute,
+		RestoreTimeout:     3 * time.Hour,
+		RestoreDLFails:     30,
 		bk:                 newBackupState(),
 		kick:               make(chan struct{}, 1),
 	}
@@ -403,12 +413,13 @@ func (a *Agent) Run(ctx context.Context) error {
 	}
 	ctx, stopBg := context.WithCancel(ctx)
 	var bg sync.WaitGroup
-	defer func() { stopBg(); bg.Wait() }()
+	defer func() { stopBg(); bg.Wait(); a.bk.fullWG.Wait() }()
 	a.backupInit(ctx)
 	bg.Add(2)
 	go func() { defer bg.Done(); a.heartbeatLoop(ctx) }()
 	go func() { defer bg.Done(); a.backupLoop(ctx) }()
 	a.recoverOutboxes(ctx)
+	a.releaseStaleHold()
 
 	bo := a.newBackoff()
 	for ctx.Err() == nil {
@@ -534,6 +545,9 @@ func (a *Agent) execute(ctx context.Context, cmd *Command) {
 	}
 	em.Finish(f)
 	<-pumpDone
+	if cmd.Type == "backup.restore" && ob.Done() {
+		a.releaseHold(cmd.ID) // the server stored the finished event: uploads may start (8.8)
+	}
 	ob.Close()
 	a.Log.Infof("command %s (%s) finished: %s %s", cmd.ID, cmd.Type, f.Status, f.Message)
 	a.recordCommand(cmd.ID, cmd.Type, f.Status, f.Message)
@@ -560,6 +574,9 @@ func (a *Agent) recoverOutboxes(ctx context.Context) {
 		}
 		a.Log.Infof("resending leftover events of command %s", id)
 		a.pump(ctx, ob)
+		if ob.Done() {
+			a.releaseHold(id)
+		}
 		ob.Close()
 	}
 }
