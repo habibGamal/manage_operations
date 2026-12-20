@@ -84,10 +84,10 @@ class AppInstance extends Model
     public function getLastPingFormatted(): string
     {
         if (! $this->last_ping_at) {
-            return 'Never';
+            return 'لم يتصل بعد';
         }
 
-        return $this->last_ping_at->diffForHumans();
+        return $this->last_ping_at->locale('ar')->diffForHumans();
     }
 
     /**
@@ -96,10 +96,10 @@ class AppInstance extends Model
     public function getLastDeployFormatted(): string
     {
         if (! $this->last_deploy_at) {
-            return 'Never deployed';
+            return 'لم يُحدَّث بعد';
         }
 
-        return $this->last_deploy_at->diffForHumans();
+        return $this->last_deploy_at->locale('ar')->diffForHumans();
     }
 
     /**

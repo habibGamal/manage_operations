@@ -17,6 +17,21 @@ php artisan agent:keys         # Ed25519 key pair -> storage/app/private/agent-s
   `turbo-agent enroll` on the shop). Back the key file up; never commit it.
 * The public key is handed to each agent at enrollment (`command_public_key`).
 
+### Operator accounts
+
+There is no public sign-up page. Create an operator account (or set a new password for an existing one) on the
+server:
+
+```bash
+php artisan user:create someone@example.com --name="Someone"   # asks for the password
+```
+
+`/` opens the login page for guests and the shops list for signed-in users. «تذكرني على هذا الجهاز» (checked by
+default) keeps the user signed in for about 400 days with Laravel's remember cookie, even after the session
+(`SESSION_LIFETIME`, minutes) ends. A form submitted from a page left open past the session lifetime no longer
+shows "419 Page Expired": the page reloads with a notice and the remember cookie signs the user back in.
+Logging out from one browser signs out every remembered browser of that account (Laravel rotates the token).
+
 ## 2. Environment variables
 
 ```dotenv

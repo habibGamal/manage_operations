@@ -38,6 +38,8 @@ class AppInstanceController extends Controller
                 'is_online' => $instance->isOnline(),
                 'last_ping_formatted' => $instance->getLastPingFormatted(),
                 'last_deploy_formatted' => $instance->getLastDeployFormatted(),
+                'last_ping_at' => $instance->last_ping_at?->toIso8601String(),
+                'last_deploy_at' => $instance->last_deploy_at?->toIso8601String(),
                 'is_active' => $instance->is_active,
                 'auto_deploy' => $instance->auto_deploy,
                 'description' => $instance->description,

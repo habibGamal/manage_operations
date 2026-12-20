@@ -1,16 +1,16 @@
 import type { BackupHealthColor, BackupSummary } from '@/types/agent';
 
 export const HEALTH_DOT_CLASSES: Record<BackupHealthColor, string> = {
-    green: 'bg-green-500',
-    yellow: 'bg-amber-500',
-    red: 'bg-red-500',
-    grey: 'bg-zinc-400',
+    green: 'bg-ok',
+    yellow: 'bg-warn',
+    red: 'bg-bad',
+    grey: 'bg-off',
 };
 
 export const HEALTH_TEXT_CLASSES: Record<BackupHealthColor, string> = {
-    green: 'text-green-700 dark:text-green-400',
-    yellow: 'text-amber-700 dark:text-amber-400',
-    red: 'text-red-700 dark:text-red-400',
+    green: 'text-ok',
+    yellow: 'text-warn',
+    red: 'text-bad',
     grey: 'text-muted-foreground',
 };
 

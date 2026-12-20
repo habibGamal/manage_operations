@@ -6,8 +6,10 @@ use App\Http\Middleware\ValidatePostSizeExceptAgentUploads;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
-use Illuminate\Http\Middleware\ValidatePostSize;
 use Illuminate\Http\Middleware\AddLinkHeadersForPreloadedAssets;
+use Illuminate\Http\Middleware\ValidatePostSize;
+use Illuminate\Http\Request;
+use Symfony\Component\HttpFoundation\Response;
 
 return Application::configure(basePath: dirname(__DIR__))
     ->withRouting(
@@ -22,7 +24,7 @@ return Application::configure(basePath: dirname(__DIR__))
         // post_max_size must not reject them, they are streamed and size-checked by the backup services.
         $middleware->replace(ValidatePostSize::class, ValidatePostSizeExceptAgentUploads::class);
 
-        $middleware->encryptCookies(except: ['appearance', 'sidebar_state']);
+        $middleware->encryptCookies(except: ['appearance']);
 
         $middleware->web(append: [
             HandleAppearance::class,
@@ -33,4 +35,14 @@ return Application::configure(basePath: dirname(__DIR__))
     ->withExceptions(function (Exceptions $exceptions) {
         // The Go agent may omit `Accept: application/json`; always answer the API in JSON.
         $exceptions->shouldRenderJsonWhen(fn ($request, $e) => $request->is('api/*') || $request->expectsJson());
+
+        // A page left open longer than the session lifetime has a stale CSRF token. Instead of the bare
+        // "419 Page Expired" screen, reload the page: the remember-me cookie signs the user back in.
+        $exceptions->respond(function (Response $response, Throwable $e, Request $request) {
+            if ($response->getStatusCode() === 419 && ! $request->is('api/*') && ! $request->expectsJson()) {
+                return back()->with('error', 'انتهت صلاحية الصفحة فأُعيد تحميلها. أعد المحاولة.');
+            }
+
+            return $response;
+        });
     })->create();

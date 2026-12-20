@@ -9,10 +9,10 @@ import { initializeTheme } from './hooks/use-appearance';
 // Live updates over Laravel Reverb (private channels, authorised via /broadcasting/auth).
 configureEcho({ broadcaster: 'reverb' });
 
-const appName = import.meta.env.VITE_APP_NAME || 'Laravel';
+const appName = 'عمليات توربو';
 
 createInertiaApp({
-    title: (title) => title ? `${title} - ${appName}` : appName,
+    title: (title) => (title ? `${title} - ${appName}` : appName),
     resolve: (name) => resolvePageComponent(`./pages/${name}.tsx`, import.meta.glob('./pages/**/*.tsx')),
     setup({ el, App, props }) {
         const root = createRoot(el);
@@ -20,7 +20,7 @@ createInertiaApp({
         root.render(<App {...props} />);
     },
     progress: {
-        color: '#4B5563',
+        color: '#2b59c3',
     },
 });
 
