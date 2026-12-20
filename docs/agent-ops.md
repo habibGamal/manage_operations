@@ -271,17 +271,44 @@ BACKUP_MARIADB_BIN=mariadb
 BACKUP_MARIADB_BINLOG_BIN=mariadb-binlog
 ```
 
-Create the user once, as MariaDB root (`BINLOG REPLAY` and `SUPER` are needed to replay `BINLOG` statements and to
-skip writing them to the VPS binary log):
+Create the user once, as MariaDB root. `BINLOG REPLAY` and `SUPER` are needed to replay `BINLOG` statements.
+`BINLOG ADMIN` is needed for `SET SESSION sql_log_bin=0`, which keeps the replay out of the VPS binary log: since
+MariaDB 11.x, `SUPER` no longer covers it, and without it every shadow command fails with
+`ERROR 1227 ... you need (at least one of) the BINLOG ADMIN privilege(s)`.
 
 ```sql
 CREATE USER 'shadow'@'127.0.0.1' IDENTIFIED BY '<secret>';
 GRANT ALL PRIVILEGES ON `shadow\_%`.* TO 'shadow'@'127.0.0.1';
-GRANT BINLOG REPLAY, SUPER ON *.* TO 'shadow'@'127.0.0.1';
+GRANT BINLOG REPLAY, BINLOG ADMIN, SUPER ON *.* TO 'shadow'@'127.0.0.1';
 ```
 
 The `mariadb` and `mariadb-binlog` clients must be installed on the VPS (package `mariadb-client`), plus `gzip` and `bash`.
 The password is passed in `MYSQL_PWD`, never on the command line.
+
+#### When the VPS database is MySQL, not MariaDB
+
+The shadow database must be MariaDB: MySQL cannot replay MariaDB binlogs. If the VPS already runs MySQL (or Percona)
+for other sites, do not install the `mariadb-server` or `mariadb-client` packages next to it, because they conflict with
+the MySQL packages. Run a separate MariaDB instead, which leaves the existing database untouched:
+
+1. Unpack the official MariaDB LTS `linux-systemd-x86_64` tarball into its own folder (for example `/opt/mariadb`) and
+   check its SHA-256.
+2. Give it its own system user, data folder, config file, socket and port (for example `127.0.0.1:3307`), and its own
+   systemd service that starts `mariadbd --defaults-file=<its config>`. Keep `skip-log-bin` and a small
+   `innodb_buffer_pool_size` (256M is plenty).
+3. Create the `shadow` user there with the grants above, and set `SHADOW_DB_PORT=3307`.
+4. MariaDB clients also read `/etc/mysql/*.cnf`, and MySQL-only options there (such as `ssl-mode`) make them exit with
+   `unknown variable`. Point the app at small wrappers that skip those files, for example
+   `/opt/mariadb-shadow/bin/mariadb-binlog`:
+
+   ```sh
+   #!/bin/sh
+   exec /opt/mariadb/bin/mariadb-binlog --no-defaults "$@"
+   ```
+
+   and the same for `mariadb`. Then set `BACKUP_MARIADB_BIN` and `BACKUP_MARIADB_BINLOG_BIN` to the wrapper paths.
+
+Restore files are built with `mariadb-binlog` too, so they need the same wrapper even when the shadow database is off.
 
 Jobs, both on queue `backup`, one at a time per shop (cache lock `backup-shadow:{id}`, so use a lock-capable cache such as
 `database` or `redis`):
