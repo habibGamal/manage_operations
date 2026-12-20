@@ -557,3 +557,108 @@ instance's current epoch to the command id too and marks the restore `restored`.
 nothing in the new epoch until the server has stored its `finished` event (so the server already knows
 the new epoch); its first piece and first full copy follow right after. On failure after
 `import` started, the agent imports the safety dump back and reports `failed`.
+
+## 9. Nightly check, POS control and alerts (protocol v1.3, agent 0.4.0)
+
+### 9.1 Nightly check (`backup.verify`)
+
+Goal: prove every night that the server's shadow database (8.7) holds exactly the same data as the
+shop. Both sides compute per-table fingerprints **at the same binlog position** and the server compares.
+
+The server issues `backup.verify` `{}` to every instance whose backup is `active` and whose shadow is
+on, every night at `verify_hour` (config `agent.backup.verify_hour`, default 2, Africa/Cairo), with an
+expiry of **12 hours** (shops often switch the PC off at night; the check then runs when it comes back).
+A button «فحص الآن» issues it at any time.
+
+Agent:
+
+1. `FLUSH TABLES WITH READ LOCK` → `START TRANSACTION WITH CONSISTENT SNAPSHOT` → `FLUSH BINARY LOGS`
+   → `SHOW MASTER STATUS` (the new file is `snapshot_file`) → `UNLOCK TABLES`. All in one `mariadb`
+   session (the agent keeps one client process open and feeds it statements, or runs the whole script
+   in one invocation). The lock is held for milliseconds. The snapshot now equals the database state at
+   the start of `snapshot_file`.
+2. Inside that transaction, for every BASE TABLE of the database (views skipped), ordered by name:
+   `SELECT COUNT(*), COALESCE(BIT_XOR(CRC32(CONCAT_WS('#', <every column, each wrapped as
+   IFNULL(CAST(col AS CHAR CHARACTER SET utf8mb4), '\N')>))), 0) FROM <table>`; binary/blob columns
+   use `HEX(col)` instead of the CAST. Columns in `ORDINAL_POSITION` order.
+3. `COMMIT`. The closed file before `snapshot_file` becomes a normal piece (7.4) at the next cycle; the
+   agent runs that cycle right away.
+4. Finish the command `succeeded` with `finished.data.verify`:
+
+```json
+{ "snapshot_file": "binlog.000412", "taken_at": "2026-12-19T00:00:04Z", "duration_ms": 8300,
+  "tables": { "orders": { "rows": 19512, "crc": 3141592653 }, "order_items": { "rows": 80211, "crc": 27182818 } } }
+```
+
+(The events endpoint already accepts `finished.data` objects; the server reads `verify` from it.)
+
+Server:
+
+- Stores a `backup_verifications` row: instance, command id, epoch, snapshot_file, shop result (JSON),
+  status `waiting_shadow` → `match` | `mismatch` | `error`, differing tables (JSON list of
+  `{table, shop_rows, shadow_rows, shop_crc, shadow_crc}`), checked_at.
+- The comparison runs inside the shadow Apply job (8.7), holding the per-instance lock: when every
+  piece whose `binlog_file` sorts before `snapshot_file` (same epoch) is applied and the piece starting
+  at `snapshot_file` is not, it computes the same query on the shadow database (same column rules,
+  shadow table set = shop table set; a table missing on one side is a difference) and compares. Then it
+  continues applying.
+- If the snapshot's pieces are older than the shadow's base copy, or the epoch changed, or the shadow is
+  `error` → status `error` with the reason. A verification still `waiting_shadow` after 24 h → `error`.
+- The backup card shows the last check (time, result, differing tables) and a 14-day history.
+
+### 9.2 Local API for the POS (god mode)
+
+The agent listens on `127.0.0.1:47200` (HTTP, loopback only; flag `--local-addr`). Every request needs
+`Authorization: Bearer <local key>`. At start the agent creates `/etc/turbo-agent/local.key` (32
+random bytes, hex) if missing, owner `root`, group `nobody`, mode `0640`, so PHP-FPM (`nobody`) can
+read it. Responses are JSON.
+
+| method + path | what it does |
+| --- | --- |
+| `GET /local/v1/status` | `{ "agent_version", "connected": true/false (last server contact < 90 s), "server_url", "backup": <the heartbeat backup object>, "last_verify": { "at", "status" } | null }` |
+| `POST /local/v1/backup/enable` `{"interval_minutes": 30}` | forwards to the server (9.3) |
+| `POST /local/v1/backup/disable` `{}` | forwards to the server |
+| `POST /local/v1/backup/now` `{}` | forwards to the server |
+| `POST /local/v1/backup/verify` `{}` | forwards to the server |
+
+Every POST body may carry `"by": "<POS user name>"` (shown in manage_operations as «من نظام نقاط البيع:
+<name>»). The agent never changes its own backup settings from a local call: the server stays the only
+place that creates epochs and signed commands, so both sides stay in agreement. Forwarding returns
+`202 {"command_id": "…"}`; the command arrives through normal polling within seconds. Server
+unreachable → `503 {"error":"server_unreachable"}`. Server refusal → the same status code and body.
+Wrong or missing key → `401`.
+
+`last_verify` comes from the agent's own memory of its last `backup.verify` (it does not know the
+comparison result; the server reports it in 9.3's response and the agent keeps the latest value from
+there).
+
+### 9.3 Requests from the shop (server)
+
+`POST /api/agent/v1/backup/requests` (agent auth) `{"action": "enable"|"disable"|"now"|"verify",
+"interval_minutes": 30, "by": "…"}`. The server runs the same `BackupManager` method the web button
+uses (`enable` uses the instance's existing `full_every_days`/`full_hour`) and records `by` in the
+command's `issued_by_label`. `201 {"command_id": "…"}`. `409 {"error":"busy"}` when an identical
+command is still queued or delivered. `422` for a bad action or interval.
+
+`GET /backup/head` (7.6) also returns `"last_verify": {"at", "status", "mismatched_tables"} | null`
+so the POS page can show the last nightly result.
+
+### 9.4 Email alerts (server)
+
+`php artisan backup:alerts` runs every 5 minutes. Recipients: `BACKUP_ALERT_EMAILS` (comma separated);
+when empty, alerts are only shown on the page. Mail goes through the normal Laravel mailer
+(`MAIL_*`). Conditions, per instance with backup enabled:
+
+| key | when | recovered when |
+| --- | --- | --- |
+| `behind` | no confirmed piece for more than the red threshold of `BackupHealth` (2 × interval + 30 min, at least 2 h) while the agent is online | a piece is confirmed |
+| `silent` | no heartbeat for more than `BACKUP_ALERT_SILENT_HOURS` (default 12; shops close at night) | a heartbeat arrives |
+| `chain` | agent state `chain_mismatch` or `error` for more than 30 min | state `active` |
+| `full_copy` | no complete `db` copy for more than `full_every_days + 1` days | a copy completes |
+| `verify` | the latest verification is `mismatch` (sent at once) or `error` | a later verification is `match` |
+| `shadow` | shadow state `error` for more than 30 min | shadow `in_sync` or `behind` |
+
+One email when a condition starts, one «تمت المعالجة» email when it recovers, never repeats in between
+(state in a `backup_alerts` table: instance, key, started_at, notified_at, resolved_at). Subject and body
+in Modern Standard Arabic with the shop name, the problem, since when, and a link to the shop page. The
+page lists open alerts at the top of the backup card and the instances list shows a red badge.
