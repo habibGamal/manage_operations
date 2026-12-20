@@ -6,6 +6,8 @@ use App\Models\AgentCommand;
 use App\Models\AppInstance;
 use App\Models\BackupPiece;
 use App\Services\Backup\BackupStatus;
+use Illuminate\Http\Client\Pool;
+use Illuminate\Http\Client\Response as ClientResponse;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Http;
@@ -177,14 +179,14 @@ class AppInstanceController extends Controller
 
                 return response()->json([
                     'success' => true,
-                    'message' => 'Deployment initiated successfully',
+                    'message' => 'بدأ تحديث المتجر.',
                     'output' => $response->json('output'),
                 ]);
             }
 
             return response()->json([
                 'success' => false,
-                'message' => 'Deployment failed: '.$response->json('message', 'Unknown error'),
+                'message' => 'تعذّر تحديث المتجر: '.$response->json('message', 'ردّ غير متوقع ('.$response->status().')'),
             ], 400);
 
         } catch (\Exception $e) {
@@ -195,7 +197,7 @@ class AppInstanceController extends Controller
 
             return response()->json([
                 'success' => false,
-                'message' => 'Deployment failed: '.$e->getMessage(),
+                'message' => 'تعذّر الاتصال بالمتجر لتحديثه.',
             ], 500);
         }
     }
@@ -217,14 +219,14 @@ class AppInstanceController extends Controller
 
                 return response()->json([
                     'success' => true,
-                    'message' => 'App instance stopped successfully',
+                    'message' => 'أُوقف المتجر.',
                     'output' => $response->json('output'),
                 ]);
             }
 
             return response()->json([
                 'success' => false,
-                'message' => 'Failed to stop instance: '.$response->json('message', 'Unknown error'),
+                'message' => 'تعذّر إيقاف المتجر: '.$response->json('message', 'ردّ غير متوقع ('.$response->status().')'),
             ], 400);
 
         } catch (\Exception $e) {
@@ -235,7 +237,7 @@ class AppInstanceController extends Controller
 
             return response()->json([
                 'success' => false,
-                'message' => 'Failed to stop instance: '.$e->getMessage(),
+                'message' => 'تعذّر الاتصال بالمتجر لإيقافه.',
             ], 500);
         }
     }
@@ -257,14 +259,14 @@ class AppInstanceController extends Controller
 
                 return response()->json([
                     'success' => true,
-                    'message' => 'App instance started successfully',
+                    'message' => 'شُغّل المتجر.',
                     'output' => $response->json('output'),
                 ]);
             }
 
             return response()->json([
                 'success' => false,
-                'message' => 'Failed to start instance: '.$response->json('message', 'Unknown error'),
+                'message' => 'تعذّر تشغيل المتجر: '.$response->json('message', 'ردّ غير متوقع ('.$response->status().')'),
             ], 400);
 
         } catch (\Exception $e) {
@@ -275,7 +277,7 @@ class AppInstanceController extends Controller
 
             return response()->json([
                 'success' => false,
-                'message' => 'Failed to start instance: '.$e->getMessage(),
+                'message' => 'تعذّر الاتصال بالمتجر لتشغيله.',
             ], 500);
         }
     }
@@ -300,14 +302,14 @@ class AppInstanceController extends Controller
             if ($response->successful()) {
                 return response()->json([
                     'success' => true,
-                    'message' => 'Custom script executed successfully',
+                    'message' => 'نُفّذ الأمر على المتجر.',
                     'output' => $response->json('output'),
                 ]);
             }
 
             return response()->json([
                 'success' => false,
-                'message' => 'Custom script execution failed: '.$response->json('message', 'Unknown error'),
+                'message' => 'تعذّر تنفيذ الأمر: '.$response->json('message', 'ردّ غير متوقع ('.$response->status().')'),
             ], 400);
 
         } catch (\Exception $e) {
@@ -319,7 +321,7 @@ class AppInstanceController extends Controller
 
             return response()->json([
                 'success' => false,
-                'message' => 'Custom script execution failed: '.$e->getMessage(),
+                'message' => 'تعذّر الاتصال بالمتجر لتنفيذ الأمر.',
             ], 500);
         }
     }
@@ -347,13 +349,14 @@ class AppInstanceController extends Controller
 
                 return response()->json([
                     'success' => true,
+                    'message' => 'المتجر يعمل ويستجيب.',
                     'status' => $data,
                 ]);
             }
 
             return response()->json([
                 'success' => false,
-                'message' => 'Failed to get status: '.$response->json('message', 'Unknown error'),
+                'message' => 'المتجر ردّ بخطأ: '.$response->json('message', 'ردّ غير متوقع ('.$response->status().')'),
             ], 400);
 
         } catch (\Exception $e) {
@@ -364,9 +367,49 @@ class AppInstanceController extends Controller
 
             return response()->json([
                 'success' => false,
-                'message' => 'Failed to get status: '.$e->getMessage(),
+                'message' => 'المتجر لا يستجيب: تعذّر الاتصال به.',
             ], 500);
         }
+    }
+
+    /**
+     * Check every active shop at once (the shops page calls this every few seconds while it is open).
+     * Shops are asked in parallel with a short timeout, so one slow shop does not hold up the rest.
+     */
+    public function checkAll(): JsonResponse
+    {
+        $instances = AppInstance::query()->where('is_active', true)->get()->keyBy('id');
+
+        $responses = Http::pool(fn (Pool $pool) => $instances->map(
+            fn (AppInstance $instance) => $pool->as((string) $instance->id)
+                ->connectTimeout(3)
+                ->timeout(4)
+                ->withHeaders(['X-Management-Key' => $instance->management_secret_key])
+                ->get(rtrim($instance->internal_url ?: $instance->external_url, '/').'/api/management/status')
+        )->all());
+
+        foreach ($responses as $id => $response) {
+            $instance = $instances->get((int) $id);
+
+            if ($instance && $response instanceof ClientResponse && $response->successful()) {
+                $status = $response->json('status');
+
+                $instance->update([
+                    'status' => in_array($status, ['running', 'maintenance', 'stopped', 'error'], true) ? $status : 'running',
+                    'last_ping_at' => now(),
+                ]);
+            }
+        }
+
+        return response()->json([
+            'server_time' => now()->toIso8601String(),
+            'instances' => AppInstance::query()->get()->map(fn (AppInstance $instance) => [
+                'id' => $instance->id,
+                'status' => $instance->status,
+                'is_online' => $instance->isOnline(),
+                'last_ping_at' => $instance->last_ping_at?->toIso8601String(),
+            ])->values(),
+        ]);
     }
 
     /**

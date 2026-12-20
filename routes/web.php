@@ -14,6 +14,7 @@ Route::middleware('auth')->group(function () {
     Route::prefix('app-instances')->name('app-instances.')->group(function () {
         Route::get('/', [AppInstanceController::class, 'index'])->name('index');
         Route::post('/', [AppInstanceController::class, 'store'])->name('store');
+        Route::post('/check-all', [AppInstanceController::class, 'checkAll'])->name('check-all');
         Route::put('/{instance}', [AppInstanceController::class, 'update'])->name('update');
         Route::delete('/{instance}', [AppInstanceController::class, 'destroy'])->name('destroy');
 
