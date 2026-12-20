@@ -67,6 +67,26 @@ class BackupController extends Controller
         return back()->with('success', 'تم إرسال أمر النسخ الآن إلى المتجر');
     }
 
+    /** «فحص الآن»: ask the shop for its table fingerprints (agent-protocol 9.1). */
+    public function verify(Request $request, AppInstance $instance): RedirectResponse
+    {
+        if ($denied = $this->requireAgent($instance)) {
+            return $denied;
+        }
+
+        if (! $instance->backupSetting?->enabled) {
+            return back()->with('error', 'النسخ الاحتياطي السحابي غير مفعّل لهذا المتجر');
+        }
+
+        if (! ShadowDatabase::enabled()) {
+            return back()->with('error', 'قاعدة الظل غير مفعّلة على الخادم، ولا يمكن إجراء الفحص');
+        }
+
+        $this->backups->verify($instance, $request->user());
+
+        return back()->with('success', 'تم إرسال أمر فحص المطابقة إلى المتجر');
+    }
+
     public function applyConfig(Request $request, AppInstance $instance): RedirectResponse
     {
         if ($denied = $this->requireAgent($instance)) {

@@ -56,6 +56,11 @@ type FullTransfer struct {
 	BinlogPos  int64  `json:"binlog_pos"`
 	GtidPos    string `json:"gtid_pos"`
 	MadeAt     string `json:"made_at"`
+	// Default character set and collation of the shop database (db copies only), so the
+	// server creates its shadow database with the same defaults (tables created later
+	// without an explicit charset then match on both sides).
+	DBCharset   string `json:"db_charset,omitempty"`
+	DBCollation string `json:"db_collation,omitempty"`
 }
 
 // FullDone is a copy the server confirmed (kept: the last 10).
@@ -765,6 +770,7 @@ func (a *Agent) fullKind(ctx context.Context, job *fullJob, kind, epoch string) 
 	id := newNonce()
 	var mc *madeCopy
 	var err error
+	var charset, collation string
 	switch kind {
 	case kindDB:
 		var db string
@@ -772,6 +778,9 @@ func (a *Agent) fullKind(ctx context.Context, job *fullJob, kind, epoch string) 
 			return err
 		}
 		mc, err = a.dumpToFile(ctx, db, a.newFullPath(id, ".sql.gz"), fullDumpArgs, true)
+		if err == nil {
+			charset, collation = a.dbDefaults(ctx, db)
+		}
 	default:
 		mc, err = a.tarFiles(ctx, a.newFullPath(id, ".tar.gz"))
 	}
@@ -790,6 +799,7 @@ func (a *Agent) fullKind(ctx context.Context, job *fullJob, kind, epoch string) 
 		LocalID: id, Kind: kind, Epoch: epoch, Path: mc.path, Sha256: mc.sha, Size: mc.size, RawSize: mc.raw,
 		ChunkSize: cs, Chunks: chunkCount(mc.size, cs), BinlogFile: mc.hdr.BinlogFile, BinlogPos: mc.hdr.BinlogPos,
 		GtidPos: mc.hdr.GtidPos, MadeAt: mc.madeAt.UTC().Format(time.RFC3339),
+		DBCharset: charset, DBCollation: collation,
 	}
 	if err := a.putTransfer(t); err != nil {
 		os.Remove(mc.path)
@@ -949,6 +959,7 @@ func (a *Agent) uploadFullPass(ctx context.Context, localID string, prog *fullPr
 			"epoch": tr.Epoch, "kind": tr.Kind, "size": tr.Size, "sha256": tr.Sha256, "chunk_size": tr.ChunkSize,
 			"chunks": tr.Chunks, "raw_size": tr.RawSize, "binlog_file": tr.BinlogFile, "binlog_pos": tr.BinlogPos,
 			"gtid_pos": tr.GtidPos, "made_at": tr.MadeAt,
+			"db_charset": tr.DBCharset, "db_collation": tr.DBCollation,
 		})
 		st, raw, err := a.fullReq(ctx, http.MethodPost, "/backup/fulls", "application/json", body, nil, nil)
 		if err != nil {
@@ -1241,4 +1252,20 @@ func (a *Agent) cmdFullNow(ctx context.Context, args map[string]json.RawMessage,
 		msg += "; the remaining kinds follow, one upload at a time"
 	}
 	return Finish{Status: "succeeded", Message: msg}
+}
+
+var charsetNameRe = regexp.MustCompile(`^[a-z0-9_]{1,64}$`)
+
+// dbDefaults returns the default character set and collation of the database, or
+// empty strings when they cannot be read (the server then uses utf8mb4).
+func (a *Agent) dbDefaults(ctx context.Context, db string) (string, string) {
+	lines, err := a.sql(ctx, "SELECT DEFAULT_CHARACTER_SET_NAME, DEFAULT_COLLATION_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = '"+db+"'")
+	if err != nil || len(lines) == 0 {
+		return "", ""
+	}
+	f := strings.Split(lines[0], "\t")
+	if len(f) != 2 || !charsetNameRe.MatchString(f[0]) || !charsetNameRe.MatchString(f[1]) {
+		return "", ""
+	}
+	return f[0], f[1]
 }

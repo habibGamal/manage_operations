@@ -46,9 +46,23 @@ while [ $# -gt 0 ]; do
 done
 echo "$q" >> "$D/calls.log"
 if [ -f "$D/down" ]; then echo "ERROR 2002 (HY000): Can't connect to local server through socket '/run/mysqld/mysqld.sock' (2)" >&2; exit 1; fi
-if [ -z "$q" ]; then  # a script on stdin (restore): keep it
+need() { active || { echo "ERROR 1381 (HY000) at line 1: You are not using binary logging" >&2; exit 1; }; }
+if [ -z "$q" ]; then  # a script on stdin
+  tmp=$(mktemp); cat > "$tmp"
+  if grep -q 'WITH CONSISTENT SNAPSHOT' "$tmp"; then  # the verify script (protocol 9.1)
+    cp "$tmp" "$D/verify-script.sql"; rm -f "$tmp"
+    if [ -f "$D/verify_fail" ]; then echo "ERROR 1045 (28000): Access denied" >&2; exit 1; fi
+    need
+    newfile
+    printf '%s\t345\t\t\n' "$(printf 'binlog.%06d' "$(cat "$D/state/cur")")"
+    printf 'N\t2026-12-19 00:00:04\n'
+    n=$(grep -c "^SELECT 'T'," "$D/verify-script.sql")
+    i=0; while [ "$i" -lt "$n" ]; do printf 'T\t%s\t%s\n' "$((i+3))" "$((1000+i))"; i=$((i+1)); done
+    if [ -f "$D/verify_schema_changed" ]; then printf 'C\torders\tid\tint\n'; else cat "$D/verify_schema" 2>/dev/null; fi
+    exit 0
+  fi
   mkdir -p "$D/imports"; n=$(printf %03d "$(ls "$D/imports" | wc -l | tr -d ' ')")
-  cat > "$D/imports/$n.sql"; echo "$dbarg" > "$D/imports/$n.db"
+  mv "$tmp" "$D/imports/$n.sql"; echo "$dbarg" > "$D/imports/$n.db"
   if grep -q BROKEN "$D/imports/$n.sql"; then echo "ERROR 1064 (42000) at line 7: You have an error in your SQL syntax" >&2; exit 1; fi
   exit 0
 fi
@@ -77,6 +91,8 @@ case "$q" in
     need
     t=$(echo "$q" | sed "s/.*TO '\([^']*\)'.*/\1/")
     for f in $(ls "$D/binlogs" | sort); do [ "$f" = "$t" ] && break; rm -f "$D/binlogs/$f"; done ;;
+  "SELECT 'C', c.TABLE_NAME"*)
+    cat "$D/verify_schema" 2>/dev/null ;;
   "SELECT TABLE_NAME, TABLE_TYPE FROM information_schema.TABLES WHERE TABLE_SCHEMA = '"*)
     printf 'orders\tBASE TABLE\nv_orders\tVIEW\n' ;;
   "SELECT ROUTINE_TYPE, ROUTINE_NAME FROM information_schema.ROUTINES"*)
@@ -237,6 +253,12 @@ type fakeBackup struct {
 
 	attempts []putAttempt
 	headHits int
+
+	// local API forwarding (9.3) and head's last_verify
+	lastVerify any // JSON object or nil
+	reqs       []map[string]any
+	reqStatus  int    // answer of POST /backup/requests; 0 = 201 {"command_id":"cmd-N"}
+	reqBody    string // body for reqStatus
 }
 
 func newFakeBackup() *fakeBackup { return &fakeBackup{} }
@@ -301,8 +323,26 @@ func (s *fakeBackup) head(w http.ResponseWriter, r *http.Request) {
 	if n := len(s.pieces); n > 0 {
 		h["last_chain"], h["last_gtid_to"] = s.pieces[n-1].chain, s.pieces[n-1].to
 	}
+	h["last_verify"] = s.lastVerify
 	s.mu.Unlock()
 	json.NewEncoder(w).Encode(h)
+}
+
+func (s *fakeBackup) request(w http.ResponseWriter, r *http.Request) {
+	var m map[string]any
+	json.NewDecoder(r.Body).Decode(&m)
+	s.mu.Lock()
+	s.reqs = append(s.reqs, m)
+	n, st, body := len(s.reqs), s.reqStatus, s.reqBody
+	s.mu.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	if st == 0 {
+		w.WriteHeader(201)
+		fmt.Fprintf(w, `{"command_id":"cmd-%d"}`, n)
+		return
+	}
+	w.WriteHeader(st)
+	w.Write([]byte(body))
 }
 
 func (s *fakeBackup) put(w http.ResponseWriter, r *http.Request) {

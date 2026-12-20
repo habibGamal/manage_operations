@@ -143,6 +143,7 @@ per agent key, 20 enrollments a minute per IP.
 | `PUT /backup/pieces/{seq}` | uploads one gzip-compressed binlog piece as a raw body (section 7) |
 | `POST /backup/fulls`, `PUT /backup/fulls/{id}/chunks/{n}`, `POST /backup/fulls/{id}/complete`, `GET /backup/fulls/{id}` | resumable full copy upload in 8 MiB chunks (section 9.1) |
 | `GET /backup/restores/{id}/download` | the restore file, `Range` supported (section 9.5) |
+| `POST /backup/requests` | the shop's POS asks for `enable` / `disable` / `now` / `verify` (section 10.3) |
 
 Web UI: `/app-instances` (agent badge, bulk update), `/app-instances/{id}` (agent card and history),
 `/app-instances/{id}/commands/{command}` (live terminal), `/agent-commands/bulk?ids[]=...` (bulk progress).
@@ -376,3 +377,76 @@ failure the restore returns to `ready` and can be sent again. Only one `backup.r
 
 Heads-up: the shadow database follows the epoch of its base copy; after a restore the first `db` copy of the new epoch triggers
 a rebuild by itself.
+
+## 10. Nightly check, alerts and POS requests (protocol v1.3)
+
+Server side of [agent-protocol.md](agent-protocol.md) section 9.
+
+### 10.1 Nightly check (`backup:verify`)
+
+Proves every night that the shadow database holds exactly the shop's data. Needs the shadow database (section 9.2) and the
+`backup` queue worker (section 9.3).
+
+* `php artisan backup:verify` is scheduled daily at `BACKUP_VERIFY_HOUR` (default `2`), timezone `Africa/Cairo`. It issues the
+  signed command `backup.verify` to every active shop whose backup state is `active` and whose shadow is built (`in_sync`,
+  `behind` or `building`). The command is valid for **12 hours**, because shops often switch the PC off at night; it runs when the
+  PC comes back. A shop with a `backup.verify` still waiting gets no second one.
+* The button «فحص الآن» on the backup card issues the same command at any time (it needs backup on and the shadow on).
+* The agent answers in `finished.data.verify` (snapshot file, per-table rows and CRC). The server stores it in
+  `backup_verifications` with the status `waiting_shadow` and queues `ShadowApply`.
+* The comparison runs inside `ShadowApply`, under the per-shop lock, at exactly the snapshot file: before the piece whose
+  `binlog_file` equals `snapshot_file` is applied, and also when that piece is not stored yet but the piece before it is applied.
+  It reads the shadow's tables in **one consistent-snapshot transaction** with the same fingerprint expression as the agent
+  (`App\Services\Backup\TableFingerprint`, which must stay identical to `agent/README.md`). Result: `match`, `mismatch`
+  (with the differing tables: rows and CRC on both sides, a table on one side only counts) or `error`.
+* A check becomes `error` when: its snapshot is older than the shadow's base copy; the backup epoch changed; the shadow is in
+  error; the shadow already passed the snapshot; the fingerprint query fails; or it waited more than 24 hours.
+* The backup card shows the last check, the differing tables and a 14-day history. Updates arrive live (`BackupStatusUpdated`).
+
+Notes: both sides use `utf8mb4` text and UTC for `TIMESTAMP` columns (the server sets `time_zone='+00:00'` and removes
+`NO_BACKSLASH_ESCAPES` in its session), so a shop VM that is not on UTC needs its agent to do the same. A shop and a shadow on
+different MariaDB major versions can print floats differently and show up as a mismatch.
+
+### 10.2 Alerts and e-mail (`backup:alerts`)
+
+`php artisan backup:alerts` runs every 5 minutes (scheduler, section 5). Settings in `.env`:
+
+```dotenv
+BACKUP_ALERT_EMAILS=owner@example.com,ops@example.com   # empty = alerts only appear on the page
+BACKUP_ALERT_SILENT_HOURS=12                            # a shop silent for longer raises `silent`
+MAIL_MAILER=smtp                                        # the normal Laravel mailer (MAIL_HOST, MAIL_PORT, MAIL_USERNAME, ...)
+MAIL_FROM_ADDRESS=ops@example.com
+```
+
+Test the mail once with `php artisan tinker` (`Mail::raw('test', fn ($m) => $m->to('you@example.com')->subject('test'))`).
+
+| key | raised when | recovered when |
+| --- | --- | --- |
+| `behind` | no piece for more than the red threshold (2 x interval + 30 minutes, at least 2 hours) while the agent is online | a piece is stored |
+| `silent` | no heartbeat for more than `BACKUP_ALERT_SILENT_HOURS` | a heartbeat arrives |
+| `chain` | agent state `chain_mismatch` or `error` for more than 30 minutes | state `active` |
+| `full_copy` | no complete `db` copy for more than `full_every_days + 1` days | a copy completes |
+| `verify` | the latest check is `mismatch` or `error` (at once) | a later check is `match` |
+| `shadow` | shadow state `error` for more than 30 minutes | shadow `in_sync` or `behind` |
+
+One mail (Arabic: shop, problem, since when, link to the shop page) when a problem starts and one «تمت المعالجة» mail when it ends,
+nothing in between. State lives in `backup_alerts` (`started_at`, `notified_at`, `resolved_at`). A mail that fails to send is
+retried at the next run. Without recipients, alerts are still stored and shown: open alerts are listed at the top of the backup
+card and a red number badge appears next to the shop's backup status in the shops list. When backup is switched off for a shop its
+open alerts are closed without a mail.
+
+### 10.3 Requests from the shop's POS
+
+`POST /api/agent/v1/backup/requests` (agent key) with `{"action": "enable|disable|now|verify", "interval_minutes": 30, "by": "POS user"}`
+runs the same `BackupManager` method as the web button, so epochs and signed commands are still created only by the server.
+
+* `201 {"command_id": "…"}`; `409 {"error":"busy"}` when the same command is still queued or delivered; `422` for a bad action
+  or interval (`interval_minutes` must be 15, 30 or 60; it defaults to the shop's current interval). `now` and `verify` also answer
+  `422` (`backup_not_enabled`, `shadow_off`) when backup or the shadow is off.
+* `enable` keeps the shop's `full_every_days` and `full_hour`.
+* `by` is saved in `agent_commands.issued_by_label` and shown in the command history as «من نظام نقاط البيع: <name>».
+* `GET /backup/head` also returns `last_verify` (`at`, `status`, `mismatched_tables` as a list of table names) or `null`.
+
+Troubleshooting: a check stays «بانتظار وصول قاعدة الظل» when the `backup` worker is stopped or the piece before the snapshot has
+not arrived (press «نسخ الآن» on the shop); after 24 hours it becomes an error. A `mismatch` that repeats on the same tables after
+«إعادة بناء» points to a real difference (or a time zone / MariaDB version difference, see the notes in 10.1).

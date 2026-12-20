@@ -27,7 +27,7 @@ class BackupFull extends Model
 
     protected $fillable = [
         'app_instance_id', 'epoch', 'kind', 'status', 'size', 'sha256', 'chunk_size', 'chunks', 'chunks_received',
-        'raw_size', 'binlog_file', 'binlog_pos', 'gtid_pos', 'made_at', 'last_chunk_at', 'received_at', 'path',
+        'raw_size', 'binlog_file', 'binlog_pos', 'gtid_pos', 'db_charset', 'db_collation', 'made_at', 'last_chunk_at', 'received_at', 'path',
     ];
 
     protected function casts(): array

@@ -5,6 +5,7 @@ namespace App\Services\Agent;
 use App\Enums\CommandStatus;
 use App\Models\AgentCommand;
 use App\Models\AgentCommandEvent;
+use App\Services\Backup\BackupVerifier;
 use App\Services\Backup\RestoreManager;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
@@ -65,6 +66,17 @@ class CommandEventIngestor
 
         if ($stored !== []) {
             $this->broadcaster->commandEvents($command, array_map(fn ($e) => $e->toPayload(), $stored));
+        }
+
+        // The result of a nightly check (agent-protocol 9.1) arrives in `finished.data.verify`.
+        if ($command->type === AgentCommand::TYPE_BACKUP_VERIFY && $command->status === CommandStatus::Succeeded) {
+            foreach ($stored as $event) {
+                $verify = $event->type === 'finished' ? ($event->data['verify'] ?? null) : null;
+
+                if (is_array($verify)) {
+                    app(BackupVerifier::class)->record($command, $verify);
+                }
+            }
         }
 
         if ($command->status !== $statusBefore) {

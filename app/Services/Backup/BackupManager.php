@@ -22,22 +22,24 @@ class BackupManager
     /**
      * Switch backup on. The command id becomes the new epoch, set on the server immediately.
      */
-    public function enable(AppInstance $instance, int $intervalMinutes, ?User $by = null): AgentCommand
+    public function enable(AppInstance $instance, int $intervalMinutes, ?User $by = null, ?string $label = null): AgentCommand
     {
         $existing = $this->dispatcher->activeCommand($instance, AgentCommand::TYPE_BACKUP_ENABLE);
-        $fullEveryDays = BackupSetting::DEFAULT_FULL_EVERY_DAYS;
-        $fullHour = BackupSetting::DEFAULT_FULL_HOUR;
+        // The shop's existing schedule of full copies is kept (agent-protocol 9.3).
+        $current = BackupSetting::query()->where('app_instance_id', $instance->id)->first();
+        $fullEveryDays = $current?->full_every_days ?? BackupSetting::DEFAULT_FULL_EVERY_DAYS;
+        $fullHour = $current?->full_hour ?? BackupSetting::DEFAULT_FULL_HOUR;
 
         if ($existing && ($existing->args['interval_minutes'] ?? null) === $intervalMinutes) {
             return $existing;
         }
 
-        $command = DB::transaction(function () use ($instance, $intervalMinutes, $by, $fullEveryDays, $fullHour) {
+        $command = DB::transaction(function () use ($instance, $intervalMinutes, $by, $label, $fullEveryDays, $fullHour) {
             $command = $this->dispatcher->dispatch($instance, AgentCommand::TYPE_BACKUP_ENABLE, $by, [
                 'interval_minutes' => $intervalMinutes,
                 'full_every_days' => $fullEveryDays,
                 'full_hour' => $fullHour,
-            ]);
+            ], $label);
 
             BackupSetting::updateOrCreate(
                 ['app_instance_id' => $instance->id],
@@ -61,10 +63,10 @@ class BackupManager
         return $command;
     }
 
-    public function disable(AppInstance $instance, ?User $by = null): AgentCommand
+    public function disable(AppInstance $instance, ?User $by = null, ?string $label = null): AgentCommand
     {
         $command = $this->dispatcher->activeCommand($instance, AgentCommand::TYPE_BACKUP_DISABLE)
-            ?? $this->dispatcher->dispatch($instance, AgentCommand::TYPE_BACKUP_DISABLE, $by);
+            ?? $this->dispatcher->dispatch($instance, AgentCommand::TYPE_BACKUP_DISABLE, $by, [], $label);
 
         BackupSetting::query()->where('app_instance_id', $instance->id)->update(['enabled' => false]);
 
@@ -73,10 +75,27 @@ class BackupManager
         return $command;
     }
 
-    public function backupNow(AppInstance $instance, ?User $by = null): AgentCommand
+    public function backupNow(AppInstance $instance, ?User $by = null, ?string $label = null): AgentCommand
     {
         return $this->dispatcher->activeCommand($instance, AgentCommand::TYPE_BACKUP_NOW)
-            ?? $this->dispatcher->dispatch($instance, AgentCommand::TYPE_BACKUP_NOW, $by);
+            ?? $this->dispatcher->dispatch($instance, AgentCommand::TYPE_BACKUP_NOW, $by, [], $label);
+    }
+
+    /**
+     * Ask the shop for its table fingerprints (agent-protocol 9.1). Valid for 12 hours because shops
+     * are often switched off at night.
+     */
+    public function verify(AppInstance $instance, ?User $by = null, ?string $label = null): AgentCommand
+    {
+        return $this->dispatcher->activeCommand($instance, AgentCommand::TYPE_BACKUP_VERIFY)
+            ?? $this->dispatcher->dispatch(
+                $instance,
+                AgentCommand::TYPE_BACKUP_VERIFY,
+                $by,
+                [],
+                $label,
+                (int) config('agent.backup.verify_ttl_seconds', 43200),
+            );
     }
 
     /** Make a db and a files full copy now (protocol 8.1). */

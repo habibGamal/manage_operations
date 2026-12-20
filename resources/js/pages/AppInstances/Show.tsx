@@ -5,7 +5,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { useNow } from '@/hooks/use-now';
 import AppLayout from '@/layouts/app-layout';
-import { COMMAND_TYPE_LABELS, formatDateTime, formatDiskFree, formatDuration, isFinalStatus } from '@/lib/agent';
+import { COMMAND_TYPE_LABELS, formatDateTime, formatDiskFree, formatDuration, isFinalStatus, issuerText } from '@/lib/agent';
 import { shopHealth, TONE_BG, TONE_TEXT } from '@/lib/fleet';
 import { cn } from '@/lib/utils';
 import type {
@@ -79,7 +79,7 @@ export default function Show(props: ShowProps) {
             setCommands((current) => {
                 const exists = current.some((c) => c.id === command.id);
                 const next = exists
-                    ? current.map((c) => (c.id === command.id ? { ...c, ...command, issued_by: command.issued_by ?? c.issued_by } : c))
+                    ? current.map((c) => (c.id === command.id ? { ...c, ...command, issued_by: command.issued_by ?? c.issued_by, issued_by_label: command.issued_by_label ?? c.issued_by_label } : c))
                     : [command, ...current];
 
                 return next.sort((a, b) => (b.issued_at ?? '').localeCompare(a.issued_at ?? ''));
@@ -210,7 +210,7 @@ export default function Show(props: ShowProps) {
                                             <TableCell>
                                                 <CommandStatusBadge status={c.status} />
                                             </TableCell>
-                                            <TableCell className="text-sm">{c.issued_by ?? '—'}</TableCell>
+                                            <TableCell className="text-sm">{issuerText(c) ?? '—'}</TableCell>
                                             <TableCell className="text-sm">{formatDateTime(c.started_at ?? c.issued_at)}</TableCell>
                                             <TableCell className="text-sm">{formatDuration(c.duration_seconds)}</TableCell>
                                             <TableCell className="text-sm">

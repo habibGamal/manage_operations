@@ -33,6 +33,10 @@ type Paths struct {
 	MariaDBDump string // mariadb-dump binary (protocol 8.3)
 	BinlogDir   string // directory with the binlog files; empty = from @@log_bin_basename
 	DBRestart   string // shell command that restarts MariaDB
+
+	// Local API for the POS (protocol 9.2); empty LocalAddr disables it.
+	LocalAddr string // loopback listen address
+	LocalKey  string // key file
 }
 
 func envOr(key, def string) string {
@@ -55,6 +59,8 @@ func addPathFlags(fs *flag.FlagSet) *Paths {
 	fs.StringVar(&p.MariaDBDump, "mariadb-dump-bin", envOr("TURBO_AGENT_MARIADB_DUMP", defaultDump), "mariadb-dump binary (env TURBO_AGENT_MARIADB_DUMP)")
 	fs.StringVar(&p.BinlogDir, "binlog-dir", envOr("TURBO_AGENT_BINLOG_DIR", ""), "binlog directory; default from @@log_bin_basename (env TURBO_AGENT_BINLOG_DIR)")
 	fs.StringVar(&p.DBRestart, "db-restart-cmd", envOr("TURBO_AGENT_DB_RESTART", defaultDBRestart), "shell command that restarts MariaDB (env TURBO_AGENT_DB_RESTART)")
+	fs.StringVar(&p.LocalAddr, "local-addr", envOr("TURBO_AGENT_LOCAL_ADDR", defaultLocalAddr), "local API listen address, loopback only (env TURBO_AGENT_LOCAL_ADDR)")
+	fs.StringVar(&p.LocalKey, "local-key", envOr("TURBO_AGENT_LOCAL_KEY", defaultLocalKey), "local API key file (env TURBO_AGENT_LOCAL_KEY)")
 	return p
 }
 

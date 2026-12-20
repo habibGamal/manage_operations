@@ -48,6 +48,7 @@ func newFakeOps(t *testing.T) *fakeOps {
 	f.bk = newFakeBackup()
 	f.fl = newFakeFulls(f.bk)
 	mux.HandleFunc("GET /api/agent/v1/backup/head", f.auth(f.bk.head))
+	mux.HandleFunc("POST /api/agent/v1/backup/requests", f.auth(f.bk.request))
 	mux.HandleFunc("PUT /api/agent/v1/backup/pieces/{seq}", f.auth(f.bk.put))
 	mux.HandleFunc("POST /api/agent/v1/backup/fulls", f.auth(f.fl.post))
 	mux.HandleFunc("GET /api/agent/v1/backup/fulls/{id}", f.auth(f.fl.get))

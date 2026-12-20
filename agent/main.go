@@ -21,6 +21,7 @@ func usage(w io.Writer) {
 	fmt.Fprintln(w, "usage: turbo-agent <run|enroll|status|version> [flags]")
 	fmt.Fprintln(w, "flags: --config --state-dir --pos-dir --log --binary (env TURBO_AGENT_CONFIG, _STATE_DIR, _POS_DIR, _LOG, _BIN)")
 	fmt.Fprintln(w, "       --mycnf-dir --mariadb-bin --mariadb-dump-bin --binlog-dir --db-restart-cmd\n       (env TURBO_AGENT_MYCNF_DIR, _MARIADB, _MARIADB_DUMP, _BINLOG_DIR, _DB_RESTART)")
+	fmt.Fprintln(w, "       --local-addr --local-key (env TURBO_AGENT_LOCAL_ADDR, _LOCAL_KEY); local API on 127.0.0.1:47200 for the POS")
 }
 
 func realMain(args []string, stdout, stderr io.Writer) int {
@@ -47,6 +48,12 @@ func realMain(args []string, stdout, stderr io.Writer) int {
 	p := addPathFlags(fs)
 	if err := fs.Parse(rest); err != nil {
 		return 2
+	}
+	if cmd == "run" && p.LocalAddr != "" {
+		if err := validateLocalAddr(p.LocalAddr); err != nil {
+			fmt.Fprintln(stderr, err)
+			return 2
+		}
 	}
 	switch cmd {
 	case "status":

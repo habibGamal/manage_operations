@@ -4,6 +4,7 @@ namespace App\Services\Backup;
 
 use App\Models\Agent;
 use App\Models\AppInstance;
+use App\Models\BackupAlert;
 use App\Models\BackupFull;
 use App\Models\BackupPiece;
 use App\Models\BackupRestore;
@@ -95,7 +96,7 @@ class BackupStatus
      */
     public function summary(AppInstance $instance, ?BackupPiece $latest = null, bool $latestLoaded = false, bool $detail = true): array
     {
-        $instance->loadMissing(['backupSetting', 'agent']);
+        $instance->loadMissing(['backupSetting', 'agent', 'openBackupAlerts']);
 
         /** @var ?BackupSetting $setting */
         $setting = $instance->backupSetting;
@@ -153,13 +154,15 @@ class BackupStatus
             'last_full' => $report['last_full'] ?? null,
             'next_full_at' => $report['next_full_at'] ?? null,
             'full_upload' => $report['full_upload'] ?? null,
+            // protocol 9.4: problems that started and were not resolved yet
+            'alerts' => $instance->openBackupAlerts->map(fn (BackupAlert $a) => $a->summary())->values()->all(),
         ] + ($detail ? $this->detail($instance, $setting) : $this->emptyDetail());
     }
 
     /** @return array<string, mixed> */
     private function emptyDetail(): array
     {
-        return ['fulls' => [], 'restores' => [], 'restore_window' => null, 'shadow' => null];
+        return ['fulls' => [], 'restores' => [], 'restore_window' => null, 'shadow' => null, 'verify' => null];
     }
 
     /**
@@ -170,9 +173,10 @@ class BackupStatus
     private function detail(AppInstance $instance, ?BackupSetting $setting): array
     {
         $shadow = app(ShadowDatabase::class);
+        $verify = app(BackupVerifier::class)->cardData($instance);
 
         if ($setting === null) {
-            return ['fulls' => [], 'restores' => [], 'restore_window' => null, 'shadow' => $shadow->summary($instance, null)];
+            return ['fulls' => [], 'restores' => [], 'restore_window' => null, 'shadow' => $shadow->summary($instance, null), 'verify' => $verify];
         }
 
         $oldest = BackupFull::query()
@@ -199,6 +203,7 @@ class BackupStatus
                 'from' => Carbon::parse($oldest, 'UTC')->toIso8601String(),
             ],
             'shadow' => $shadow->summary($instance, $setting),
+            'verify' => $verify,
         ];
     }
 

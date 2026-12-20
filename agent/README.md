@@ -9,7 +9,7 @@ manage_operations over outbound HTTPS only. The binding contract is
 ```sh
 cd agent
 make test                  # go vet + go test
-make dist                  # dist/turbo-agent-0.3.0-linux-amd64 + .sha256 (older versions stay in dist/)
+make dist                  # dist/turbo-agent-0.4.0-linux-amd64 + .sha256 (older versions stay in dist/)
 ```
 
 `make dist` builds a static binary (`CGO_ENABLED=0 GOOS=linux GOARCH=amd64`, version injected with
@@ -18,7 +18,7 @@ make dist                  # dist/turbo-agent-0.3.0-linux-amd64 + .sha256 (older
 ## Install on a VM
 
 ```sh
-install -m 0755 turbo-agent-0.3.0-linux-amd64 /usr/local/bin/turbo-agent
+install -m 0755 turbo-agent-0.4.0-linux-amd64 /usr/local/bin/turbo-agent
 install -m 0755 openrc/turbo-agent /etc/init.d/turbo-agent
 rc-update add turbo-agent default
 rc-service turbo-agent start
@@ -139,6 +139,65 @@ Implemented in `backup_full.go` (copies, upload, schedule) and `backup_restore.g
 `TestE2ERealMariaDBFullCopyAndRestore` (same opt-in flag) dumps a database with a view, trigger, procedure and blob, imports it into another database name,
 restores it into the shop database and rolls back a broken restore file.
 
+## Nightly check and local API (protocol 9, v1.3, agent 0.4.0)
+
+### `backup.verify` (9.1)
+
+Implemented in `backup_verify.go`. One `mariadb` client session runs the whole script (`BuildVerifyScript`): `FLUSH TABLES WITH READ LOCK`,
+`START TRANSACTION WITH CONSISTENT SNAPSHOT`, `FLUSH BINARY LOGS`, `SHOW MASTER STATUS` (file = `snapshot_file`), `UNLOCK TABLES`, one fingerprint
+`SELECT` per base table, the table/column listing again, `COMMIT`. The command holds the backup lock and the MariaDB mutex (no cycle, dump or
+other statement runs meanwhile), then makes the scheduler run a piece cycle at once (the file closed by the FLUSH becomes a piece) and finishes with
+`finished.data.verify` = `{snapshot_file, taken_at, duration_ms, tables: {name: {rows, crc}}}`. The table list is read first (separate call); the
+listing inside the transaction must be identical, otherwise the command fails with "table structure changed" (run it again). It also fails when
+backup is disabled, stopped or on hold, or the binary log is off.
+
+**The exact expression (the server must use the same, per table, in the shadow database):**
+
+```sql
+-- session: SET NAMES utf8mb4; SET SESSION time_zone = '+00:00';
+SELECT COUNT(*), COALESCE(BIT_XOR(CRC32(CONCAT_WS('#', <term of every column>))), 0) FROM `db`.`table`
+```
+
+- Columns: every column of the base table in `information_schema.COLUMNS.ORDINAL_POSITION` order. Base tables only (views skipped), sorted by name.
+- Term of a column whose `DATA_TYPE` is `binary`, `varbinary`, `tinyblob`, `blob`, `mediumblob`, `longblob` (also `bit` and the spatial types):
+  ``IFNULL(HEX(`col`), _utf8mb4 0x5C4E)``.
+- Term of every other column: ``IFNULL(CAST(`col` AS CHAR CHARACTER SET utf8mb4), _utf8mb4 0x5C4E)``.
+- `_utf8mb4 0x5C4E` is the two characters `\N` (the NULL marker). It is a hex literal on purpose: the string literal `'\N'` means just `N` unless
+  `NO_BACKSLASH_ESCAPES` is set, so the shop and the shadow could disagree.
+- `time_zone = '+00:00'` in the session: TIMESTAMP columns print in the session zone.
+- Identifiers are quoted with backticks (a backtick in a name is doubled). Names containing a backslash or a tab are refused.
+
+Go helpers (also used by the tests, copy their output): `BuildVerifyColumnExpr`, `BuildVerifyTableQuery(db, table)`, `BuildVerifySchemaQuery(db)`,
+`ParseVerifySchema`, `BuildVerifyScript`, `ParseVerifyOutput`. Limit: a MyISAM table is read live, not from the snapshot.
+
+### Local API for the POS (9.2)
+
+`GET /local/v1/status`, `POST /local/v1/backup/{enable,disable,now,verify}` on `127.0.0.1:47200` (`--local-addr`, env `TURBO_AGENT_LOCAL_ADDR`; only
+loopback addresses are accepted, the agent refuses to start with another one; empty = off). `Authorization: Bearer <key>`; the key is
+`/etc/turbo-agent/local.key` (`--local-key`, env `TURBO_AGENT_LOCAL_KEY`), created at start when missing: 64 hex characters (32 random bytes), owner
+`root`, group `nobody`, mode `0640` (without group `nobody` it is `0600` and a warning is logged). A wrong or missing key is `401` (constant-time compare).
+
+```sh
+KEY=$(cat /etc/turbo-agent/local.key)
+curl -s -H "Authorization: Bearer $KEY" http://127.0.0.1:47200/local/v1/status
+curl -s -H "Authorization: Bearer $KEY" -d '{"interval_minutes":30,"by":"Ahmed"}' http://127.0.0.1:47200/local/v1/backup/enable
+```
+
+POSTs take `{"interval_minutes": 30, "by": "<POS user>"}` (`interval_minutes` only for `enable`, default 30; `by` is cut to 100 characters) and are
+forwarded to `POST /api/agent/v1/backup/requests` (9.3). Answers: `201` of the server becomes `202 {"command_id": "..."}`; any other server answer keeps its
+status and JSON body (`409 busy`, `422`); a body that is not JSON becomes `{"error":"server_error","status":N}`; the server unreachable is
+`503 {"error":"server_unreachable"}`. The agent never changes its backup settings itself, the command arrives by normal polling.
+`status` returns `{agent_version, connected, server_url, backup, last_verify}`: `connected` = the server answered within 90 s, `backup` = the
+heartbeat object, `last_verify` = `{at, status[, mismatched_tables]}` or `null`: taken from `GET /backup/head` whenever the agent reads it, and set
+to `{at: taken_at, status: "waiting_shadow"}` by an own `backup.verify` until the server reports a result for that or a newer snapshot.
+
+### Tests (0.4.0)
+
+Unit tests: expression builder (binary, NULL, quoting), script order, output parsing, schema-change detection, key file creation and permissions,
+loopback check, Bearer auth. Integration tests with the fake server and a fake `mariadb`: payload, piece after verify, failures, forwarding,
+relayed errors, 503, `connected`, `last_verify`. `TestE2ERealMariaDBVerify` (opt-in, see above) runs `backup.verify` on a database with BLOB/BINARY/BIT,
+NULLs, emoji and Arabic text, imports a dump into another database and runs the same expression there (also with `NO_BACKSLASH_ESCAPES`): identical results.
+
 ## Troubleshooting
 
 - `rc-service turbo-agent status`, `tail -f /var/log/turbo-agent.log`, `turbo-agent status`.
@@ -156,4 +215,6 @@ restores it into the shop database and rolls back a broken restore file.
 - Full copy fails with "mariadb-dump ...": check `mariadb-dump` is installed (`mariadb-client`) and root can use the socket; the error shows in `backup.last_error`.
 - Restore failed at `import`: the previous database is put back from `<state>/restore-safety/`; the newest files stay there for manual use.
 - Backup `error` "pieces missing, a new epoch is needed": the server needs pieces whose binlog files are gone; start a new epoch.
+- Local API: `curl` gets `401`: wrong key or the POS user cannot read `/etc/turbo-agent/local.key` (needs group `nobody`, mode 0640). `503 server_unreachable`: no route to manage_operations.
+- `backup.verify` fails with "table structure changed": a migration ran during the check; queue it again.
 - Command seen as "already executed": ids in `/var/lib/turbo-agent/seen.json`; do not edit it to re-run a command, queue a new one.

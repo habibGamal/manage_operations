@@ -39,14 +39,15 @@ func permanent(format string, args ...any) error {
 // ---- head (7.6) ----
 
 type headResp struct {
-	Enabled         bool    `json:"enabled"`
-	Epoch           *string `json:"epoch"`
-	IntervalMinutes int     `json:"interval_minutes"`
-	LastSeq         int     `json:"last_seq"`
-	LastChain       *string `json:"last_chain"`
-	LastGtidTo      *string `json:"last_gtid_to"`
-	FullEveryDays   *int    `json:"full_every_days"` // 8.1
-	FullHour        *int    `json:"full_hour"`
+	Enabled         bool        `json:"enabled"`
+	Epoch           *string     `json:"epoch"`
+	IntervalMinutes int         `json:"interval_minutes"`
+	LastSeq         int         `json:"last_seq"`
+	LastChain       *string     `json:"last_chain"`
+	LastGtidTo      *string     `json:"last_gtid_to"`
+	FullEveryDays   *int        `json:"full_every_days"` // 8.1
+	FullHour        *int        `json:"full_hour"`
+	LastVerify      *lastVerify `json:"last_verify"` // 9.3
 }
 
 // followFull copies the server's full copy settings into the ledger update.
@@ -83,6 +84,7 @@ func (a *Agent) fetchHead(ctx context.Context) (*headResp, error) {
 	if st != http.StatusOK {
 		return nil, fmt.Errorf("GET /backup/head: HTTP %d", st)
 	}
+	a.noteLastVerify(h.LastVerify, true)
 	return &h, nil
 }
 
@@ -983,6 +985,8 @@ func (a *Agent) runBackupCommand(ctx context.Context, cmd *Command, em *Emitter)
 		return a.cmdNow(ctx, em)
 	case "backup.apply_config":
 		return a.cmdApplyConfig(ctx, em)
+	case "backup.verify":
+		return a.cmdVerify(ctx, em)
 	case "backup.full_now":
 		return a.cmdFullNow(ctx, args, em)
 	case "backup.restore":

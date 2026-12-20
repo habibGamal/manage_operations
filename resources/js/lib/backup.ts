@@ -151,3 +151,17 @@ export function toCairoInput(iso: string | Date): string {
 
     return `${get('year')}-${get('month')}-${get('day')}T${get('hour')}:${get('minute')}`;
 }
+
+export const VERIFY_STATUS_LABELS: Record<string, string> = {
+    waiting_shadow: 'بانتظار وصول قاعدة الظل إلى نقطة المقارنة',
+    match: 'مطابقة تامة',
+    mismatch: 'يوجد اختلاف',
+    error: 'تعذّر الفحص',
+};
+
+export const VERIFY_STATUS_CLASSES: Record<string, string> = {
+    waiting_shadow: 'text-warn',
+    match: 'text-ok',
+    mismatch: 'text-bad',
+    error: 'text-bad',
+};

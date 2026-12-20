@@ -59,6 +59,21 @@ class AppInstance extends Model
         return $this->hasMany(BackupRestore::class);
     }
 
+    public function backupVerifications(): HasMany
+    {
+        return $this->hasMany(BackupVerification::class);
+    }
+
+    public function backupAlerts(): HasMany
+    {
+        return $this->hasMany(BackupAlert::class);
+    }
+
+    public function openBackupAlerts(): HasMany
+    {
+        return $this->hasMany(BackupAlert::class)->whereNull('resolved_at')->orderBy('started_at');
+    }
+
     public function commands(): HasMany
     {
         return $this->hasMany(AgentCommand::class);

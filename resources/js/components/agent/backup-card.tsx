@@ -1,6 +1,8 @@
+import { BackupAlerts } from '@/components/agent/backup-alerts';
 import { BackupChart } from '@/components/agent/backup-chart';
 import { BackupFullSection } from '@/components/agent/backup-full-section';
 import { HealthDot } from '@/components/agent/backup-indicator';
+import { BackupVerifySection } from '@/components/agent/backup-verify-section';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -89,6 +91,8 @@ export function BackupCard({ instanceId, shopName, backup, pieces, chartPieces, 
             </CardHeader>
 
             <CardContent className="space-y-6">
+                <BackupAlerts alerts={backup.alerts ?? []} nowMs={nowMs} />
+
                 <div className="flex flex-wrap items-end gap-6">
                     <div className="space-y-1.5">
                         <Label className="text-xs text-muted-foreground">تكرار النسخ</Label>
@@ -179,6 +183,8 @@ export function BackupCard({ instanceId, shopName, backup, pieces, chartPieces, 
                 )}
 
                 <BackupFullSection instanceId={instanceId} shopName={shopName} backup={backup} hasAgent={hasAgent} />
+
+                <BackupVerifySection instanceId={instanceId} backup={backup} hasAgent={hasAgent} nowMs={nowMs} />
 
                 <div className="space-y-2">
                     <h3 className="text-sm font-medium">أحجام النسخ خلال آخر 24 ساعة</h3>

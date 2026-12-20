@@ -48,6 +48,7 @@ class BackupPieceStore
             'last_seq' => $last?->seq ?? 0,
             'last_chain' => $last?->chain ?? '',
             'last_gtid_to' => $last?->gtid_to ?? '',
+            'last_verify' => app(BackupVerifier::class)->lastVerifyForHead($instance),
         ];
     }
 

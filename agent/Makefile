@@ -1,5 +1,5 @@
 # turbo-agent build. Run from the agent/ directory.
-VERSION ?= 0.3.0
+VERSION ?= 0.4.0
 LDFLAGS := -s -w -X main.version=$(VERSION)
 NAME    := turbo-agent-$(VERSION)-linux-amd64
 
