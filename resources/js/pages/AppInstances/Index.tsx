@@ -1,27 +1,27 @@
-import { Head, Link } from '@inertiajs/react';
-import { useEcho } from '@laravel/echo-react';
-import { useState } from 'react';
-import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
-import { Badge } from '@/components/ui/badge';
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
-import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
-import { Textarea } from '@/components/ui/textarea';
-import { Switch } from '@/components/ui/switch';
-import { Checkbox } from '@/components/ui/checkbox';
 import { BackupIndicator } from '@/components/agent/backup-indicator';
 import { AgentBadge } from '@/components/agent/status-badges';
+import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/checkbox';
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import { Switch } from '@/components/ui/switch';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { Textarea } from '@/components/ui/textarea';
 import { useNow } from '@/hooks/use-now';
-import { useFlashToasts } from '@/hooks/use-flash-toasts';
-import type { AgentStatusPayload, AgentSummary, BackupStatusPayload, BackupSummary } from '@/types/agent';
-import { AlertCircle, CheckCircle, Clock, MoreHorizontal, Play, Square, RefreshCw, Plus, Terminal } from 'lucide-react';
-import { useForm, router } from '@inertiajs/react';
-import { toast } from 'sonner';
-import axios from 'axios';
 import AppLayout from '@/layouts/app-layout';
+import { formatAgo } from '@/lib/backup';
+import { shopHealth, TONE_BG, TONE_TEXT, type Tone } from '@/lib/fleet';
+import { cn } from '@/lib/utils';
+import type { AgentStatusPayload, AgentSummary, BackupStatusPayload, BackupSummary } from '@/types/agent';
+import { Head, Link, router, useForm } from '@inertiajs/react';
+import { useEcho } from '@laravel/echo-react';
+import axios from 'axios';
+import { Activity, MoreHorizontal, Pencil, Play, Plus, RefreshCw, Search, Square, Terminal, Trash2 } from 'lucide-react';
+import type { ReactNode } from 'react';
+import { useState } from 'react';
+import { toast } from 'sonner';
 
 interface AppInstance {
     id: number;
@@ -33,6 +33,8 @@ interface AppInstance {
     is_online: boolean;
     last_ping_formatted: string;
     last_deploy_formatted: string;
+    last_ping_at: string | null;
+    last_deploy_at: string | null;
     is_active: boolean;
     auto_deploy: boolean;
     description?: string;
@@ -55,19 +57,29 @@ export default function Index({ instances, server_time }: IndexProps) {
     const [selected, setSelected] = useState<number[]>([]);
     const [agentOverrides, setAgentOverrides] = useState<Record<number, AgentSummary>>({});
     const [backupOverrides, setBackupOverrides] = useState<Record<number, BackupSummary>>({});
+    const [filter, setFilter] = useState<'all' | 'attention'>('all');
+    const [query, setQuery] = useState('');
     const now = useNow(15000, server_time);
 
-    useFlashToasts();
-
     // Live agent presence for every shop (private channel `operations`).
-    useEcho<AgentStatusPayload>('operations', '.AgentStatusUpdated', (payload) => {
-        setAgentOverrides((prev) => ({ ...prev, [payload.instance_id]: payload.agent }));
-    }, []);
+    useEcho<AgentStatusPayload>(
+        'operations',
+        '.AgentStatusUpdated',
+        (payload) => {
+            setAgentOverrides((prev) => ({ ...prev, [payload.instance_id]: payload.agent }));
+        },
+        [],
+    );
 
     // Live backup light for every shop.
-    useEcho<BackupStatusPayload>('operations', '.BackupStatusUpdated', (payload) => {
-        setBackupOverrides((prev) => ({ ...prev, [payload.instance_id]: payload.backup }));
-    }, []);
+    useEcho<BackupStatusPayload>(
+        'operations',
+        '.BackupStatusUpdated',
+        (payload) => {
+            setBackupOverrides((prev) => ({ ...prev, [payload.instance_id]: payload.backup }));
+        },
+        [],
+    );
 
     const backupOf = (instance: AppInstance): BackupSummary => backupOverrides[instance.id] ?? instance.backup;
 
@@ -76,8 +88,7 @@ export default function Index({ instances, server_time }: IndexProps) {
     const selectable = instances.filter((i) => agentOf(i));
     const allSelected = selectable.length > 0 && selectable.every((i) => selected.includes(i.id));
 
-    const toggleOne = (id: number, checked: boolean) =>
-        setSelected((prev) => (checked ? [...new Set([...prev, id])] : prev.filter((x) => x !== id)));
+    const toggleOne = (id: number, checked: boolean) => setSelected((prev) => (checked ? [...new Set([...prev, id])] : prev.filter((x) => x !== id)));
 
     const toggleAll = (checked: boolean) => setSelected(checked ? selectable.map((i) => i.id) : []);
 
@@ -92,7 +103,14 @@ export default function Index({ instances, server_time }: IndexProps) {
         router.post(route('agent-commands.bulk-deploy'), { ids: selected });
     };
 
-    const { data, setData, post, put, delete: destroy, processing, errors, reset } = useForm({
+    const {
+        data,
+        setData,
+        put,
+        delete: destroy,
+        processing,
+        reset,
+    } = useForm({
         app_name: '',
         external_url: '',
         internal_url: '',
@@ -102,7 +120,14 @@ export default function Index({ instances, server_time }: IndexProps) {
         is_active: true as boolean,
     });
 
-    const { data: createData, setData: setCreateData, post: postCreate, processing: createProcessing, errors: createErrors, reset: resetCreate } = useForm({
+    const {
+        data: createData,
+        setData: setCreateData,
+        post: postCreate,
+        processing: createProcessing,
+        errors: createErrors,
+        reset: resetCreate,
+    } = useForm({
         app_id: '',
         app_name: '',
         external_url: '',
@@ -112,7 +137,14 @@ export default function Index({ instances, server_time }: IndexProps) {
         auto_deploy: false as boolean,
     });
 
-    const { data: scriptData, setData: setScriptData, post: postScript, processing: scriptProcessing, errors: scriptErrors, reset: resetScript } = useForm({
+    const {
+        data: scriptData,
+        setData: setScriptData,
+        post: postScript,
+        processing: scriptProcessing,
+        errors: scriptErrors,
+        reset: resetScript,
+    } = useForm({
         command: '',
         description: '',
     });
@@ -122,11 +154,11 @@ export default function Index({ instances, server_time }: IndexProps) {
             onSuccess: () => {
                 setShowCreateDialog(false);
                 resetCreate();
-                toast.success('تم إنشاء النسخة بنجاح');
+                toast.success('تمت إضافة المتجر');
             },
             onError: () => {
-                toast.error('فشل في إنشاء النسخة');
-            }
+                toast.error('تعذّرت إضافة المتجر، راجع الحقول المظللة.');
+            },
         });
     };
 
@@ -138,16 +170,16 @@ export default function Index({ instances, server_time }: IndexProps) {
                 setShowEditDialog(false);
                 setSelectedInstance(null);
                 reset();
-                toast.success('تم تحديث النسخة بنجاح');
+                toast.success('تم حفظ بيانات المتجر');
             },
             onError: () => {
-                toast.error('فشل في تحديث النسخة');
-            }
+                toast.error('تعذّر حفظ بيانات المتجر.');
+            },
         });
     };
 
     const handleAction = async (instance: AppInstance, action: 'deploy' | 'stop' | 'start' | 'status') => {
-        setIsLoading(prev => ({ ...prev, [instance.id]: true }));
+        setIsLoading((prev) => ({ ...prev, [instance.id]: true }));
 
         try {
             const url = route(`app-instances.${action}`, instance.id);
@@ -169,10 +201,10 @@ export default function Index({ instances, server_time }: IndexProps) {
             if (axios.isAxiosError(error) && error.response?.data?.message) {
                 toast.error(error.response.data.message);
             } else {
-                toast.error('حدث خطأ في العملية');
+                toast.error('تعذّر الاتصال بالمتجر.');
             }
         } finally {
-            setIsLoading(prev => ({ ...prev, [instance.id]: false }));
+            setIsLoading((prev) => ({ ...prev, [instance.id]: false }));
         }
     };
 
@@ -184,41 +216,24 @@ export default function Index({ instances, server_time }: IndexProps) {
                 setShowCustomScriptDialog(false);
                 setSelectedInstance(null);
                 resetScript();
-                toast.success('تم تنفيذ الأمر بنجاح');
+                toast.success('أُرسل الأمر إلى المتجر');
             },
             onError: () => {
-                toast.error('فشل في تنفيذ الأمر');
-            }
+                toast.error('تعذّر إرسال الأمر.');
+            },
         });
     };
 
     const handleDelete = (instance: AppInstance) => {
-        if (confirm('هل أنت متأكد من حذف هذه النسخة؟')) {
+        if (confirm(`سيُحذف المتجر «${instance.app_name}» من هذه اللوحة. هل تريد المتابعة؟`)) {
             destroy(route('app-instances.destroy', instance.id), {
                 onSuccess: () => {
-                    toast.success('تم حذف النسخة بنجاح');
+                    toast.success('تم حذف المتجر');
                 },
                 onError: () => {
-                    toast.error('فشل في حذف النسخة');
-                }
+                    toast.error('تعذّر حذف المتجر.');
+                },
             });
-        }
-    };
-
-    const getStatusIcon = (status: string, isOnline: boolean) => {
-        if (!isOnline) return <AlertCircle className="h-4 w-4 text-red-500" />;
-
-        switch (status) {
-            case 'running':
-                return <CheckCircle className="h-4 w-4 text-green-500" />;
-            case 'maintenance':
-                return <Clock className="h-4 w-4 text-yellow-500" />;
-            case 'stopped':
-                return <Square className="h-4 w-4 text-red-500" />;
-            case 'error':
-                return <AlertCircle className="h-4 w-4 text-red-500" />;
-            default:
-                return <Clock className="h-4 w-4 text-gray-500" />;
         }
     };
 
@@ -245,219 +260,261 @@ export default function Index({ instances, server_time }: IndexProps) {
         setShowCustomScriptDialog(true);
     };
 
+    const rows = instances.map((instance) => {
+        const agent = agentOf(instance);
+        const backup = backupOf(instance);
+
+        return { instance, agent, backup, health: shopHealth({ is_active: instance.is_active, agent, backup }) };
+    });
+
+    const counts = {
+        online: rows.filter((r) => r.agent?.online).length,
+        offline: rows.filter((r) => r.agent && !r.agent.online).length,
+        attention: rows.filter((r) => r.health.tone === 'bad' || r.health.tone === 'warn').length,
+        noAgent: rows.filter((r) => !r.agent).length,
+    };
+
+    const needle = query.trim().toLowerCase();
+    const visible = rows.filter(
+        (r) =>
+            (filter === 'all' || r.health.tone === 'bad' || r.health.tone === 'warn') &&
+            (needle === '' || r.instance.app_name.toLowerCase().includes(needle) || r.instance.app_id.toLowerCase().includes(needle)),
+    );
+
     return (
-            <AppLayout >
-            <Head title="إدارة النسخ" />
+        <AppLayout>
+            <Head title="المتاجر" />
 
-            <div className="space-y-6">
-                <div className="flex items-center justify-between">
-                    <div>
-                        <h1 className="text-3xl font-bold tracking-tight">إدارة النسخ</h1>
-                        <p className="text-muted-foreground">
-                            إدارة وتشغيل نسخ التطبيق المختلفة
-                        </p>
-                    </div>
+            <div className="flex flex-wrap items-end justify-between gap-4">
+                <div>
+                    <h1 className="text-2xl font-semibold">المتاجر</h1>
+                    <dl className="mt-2 flex flex-wrap gap-x-5 gap-y-1 text-sm text-muted-foreground">
+                        <Stat label="متجرًا مسجّلًا" value={instances.length} />
+                        <Stat label="متصل" value={counts.online} tone="ok" />
+                        {counts.offline > 0 && <Stat label="غير متصل" value={counts.offline} tone="bad" />}
+                        {counts.attention > 0 && <Stat label="يحتاج انتباهًا" value={counts.attention} tone="warn" />}
+                        {counts.noAgent > 0 && <Stat label="بلا وكيل" value={counts.noAgent} tone="off" />}
+                    </dl>
+                </div>
 
-                    <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2">
                     <Button variant="outline" onClick={deploySelected} disabled={selected.length === 0}>
-                        <RefreshCw className="h-4 w-4 mr-2" />
+                        <RefreshCw />
                         تحديث المحدد{selected.length > 0 ? ` (${selected.length})` : ''}
                     </Button>
                     <Dialog open={showCreateDialog} onOpenChange={setShowCreateDialog}>
                         <DialogTrigger asChild>
                             <Button>
-                                <Plus className="h-4 w-4 mr-2" />
-                                إضافة نسخة جديدة
+                                <Plus />
+                                إضافة متجر
                             </Button>
                         </DialogTrigger>
                         <DialogContent className="max-w-md">
                             <DialogHeader>
-                                <DialogTitle>إضافة نسخة جديدة</DialogTitle>
-                                <DialogDescription>
-                                    أضف نسخة جديدة من التطبيق للإدارة
-                                </DialogDescription>
+                                <DialogTitle>إضافة متجر</DialogTitle>
+                                <DialogDescription>سجّل متجرًا جديدًا لمتابعته وتحديثه من هنا.</DialogDescription>
                             </DialogHeader>
 
-                            <div className="space-y-4">
-                                <div>
-                                    <Label htmlFor="app_id">معرف النسخة</Label>
+                            <div className="grid gap-4">
+                                <Field id="app_id" label="معرّف المتجر" error={createErrors.app_id}>
                                     <Input
                                         id="app_id"
+                                        dir="ltr"
                                         value={createData.app_id}
                                         onChange={(e) => setCreateData('app_id', e.target.value)}
                                         placeholder="larament_001"
                                     />
-                                    {createErrors.app_id && <p className="text-sm text-red-500">{createErrors.app_id}</p>}
-                                </div>
-
-                                <div>
-                                    <Label htmlFor="app_name">اسم النسخة</Label>
+                                </Field>
+                                <Field id="app_name" label="اسم المتجر" error={createErrors.app_name}>
                                     <Input
                                         id="app_name"
                                         value={createData.app_name}
                                         onChange={(e) => setCreateData('app_name', e.target.value)}
                                         placeholder="المطعم الرئيسي"
                                     />
-                                    {createErrors.app_name && <p className="text-sm text-red-500">{createErrors.app_name}</p>}
-                                </div>
-
-                                <div>
-                                    <Label htmlFor="external_url">الرابط الخارجي</Label>
+                                </Field>
+                                <Field id="external_url" label="رابط المتجر" error={createErrors.external_url}>
                                     <Input
                                         id="external_url"
+                                        dir="ltr"
                                         value={createData.external_url}
                                         onChange={(e) => setCreateData('external_url', e.target.value)}
-                                        placeholder="http://localhost:8000"
+                                        placeholder="https://shop.example.com"
                                     />
-                                    {createErrors.external_url && <p className="text-sm text-red-500">{createErrors.external_url}</p>}
-                                </div>
-
-                                <div>
-                                    <Label htmlFor="management_secret_key">مفتاح الإدارة</Label>
+                                </Field>
+                                <Field id="management_secret_key" label="مفتاح الإدارة" error={createErrors.management_secret_key}>
                                     <Input
                                         id="management_secret_key"
                                         type="password"
+                                        dir="ltr"
                                         value={createData.management_secret_key}
                                         onChange={(e) => setCreateData('management_secret_key', e.target.value)}
-                                        placeholder="مفتاح الأمان"
                                     />
-                                    {createErrors.management_secret_key && <p className="text-sm text-red-500">{createErrors.management_secret_key}</p>}
-                                </div>
-
-                                <div>
-                                    <Label htmlFor="description">الوصف</Label>
+                                </Field>
+                                <Field id="description" label="ملاحظات">
                                     <Textarea
                                         id="description"
                                         value={createData.description}
                                         onChange={(e) => setCreateData('description', e.target.value)}
-                                        placeholder="وصف النسخة..."
                                     />
-                                </div>
-
-                                <div className="flex items-center space-x-2">
-                                    <Switch
-                                        checked={createData.auto_deploy}
-                                        onCheckedChange={(checked) => setCreateData('auto_deploy', checked)}
-                                    />
-                                    <Label>النشر التلقائي</Label>
-                                </div>
-
-                                <div className="flex justify-end space-x-2">
+                                </Field>
+                                <label className="flex items-center gap-2.5 text-sm">
+                                    <Switch checked={createData.auto_deploy} onCheckedChange={(checked) => setCreateData('auto_deploy', checked)} />
+                                    التحديث التلقائي
+                                </label>
+                                <div className="flex justify-end gap-2">
                                     <Button variant="outline" onClick={() => setShowCreateDialog(false)}>
                                         إلغاء
                                     </Button>
                                     <Button onClick={handleCreate} disabled={createProcessing}>
-                                        إنشاء
+                                        إضافة المتجر
                                     </Button>
                                 </div>
                             </div>
                         </DialogContent>
                     </Dialog>
+                </div>
+            </div>
+
+            {rows.length > 0 && (
+                <section aria-label="لوحة المتاجر" className="mt-6">
+                    <ul className="flex flex-wrap gap-1.5">
+                        {rows.map(({ instance, health }) => (
+                            <li key={instance.id}>
+                                <Link
+                                    href={route('app-instances.show', instance.id)}
+                                    title={`${instance.app_name}: ${health.label}`}
+                                    aria-label={`${instance.app_name}: ${health.label}`}
+                                    className={cn('block size-5 rounded-[3px] transition-transform hover:scale-125', TONE_BG[health.tone])}
+                                />
+                            </li>
+                        ))}
+                    </ul>
+                </section>
+            )}
+
+            <section className="mt-6 overflow-hidden rounded-lg border bg-card">
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b px-4 py-3">
+                    <div role="tablist" aria-label="تصفية المتاجر" className="flex gap-1 rounded-md bg-muted p-0.5 text-sm">
+                        {(
+                            [
+                                ['all', `الكل (${rows.length})`],
+                                ['attention', `يحتاج انتباهًا (${counts.attention})`],
+                            ] as const
+                        ).map(([key, label]) => (
+                            <button
+                                key={key}
+                                role="tab"
+                                aria-selected={filter === key}
+                                onClick={() => setFilter(key)}
+                                className={cn(
+                                    'rounded px-3 py-1',
+                                    filter === key ? 'bg-card font-medium shadow-xs' : 'text-muted-foreground hover:text-foreground',
+                                )}
+                            >
+                                {label}
+                            </button>
+                        ))}
+                    </div>
+                    <div className="relative w-full sm:w-64">
+                        <Search className="pointer-events-none absolute start-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+                        <Input
+                            value={query}
+                            onChange={(e) => setQuery(e.target.value)}
+                            placeholder="ابحث باسم المتجر أو معرّفه"
+                            aria-label="بحث"
+                            className="ps-8"
+                        />
                     </div>
                 </div>
 
-                <Card>
-                    <CardHeader>
-                        <CardTitle>النسخ المسجلة</CardTitle>
-                        <CardDescription>
-                            قائمة بجميع نسخ التطبيق المسجلة وحالتها
-                        </CardDescription>
-                    </CardHeader>
-                    <CardContent>
-                        <Table>
-                            <TableHeader>
-                                <TableRow>
-                                    <TableHead className="w-10">
+                {rows.length === 0 ? (
+                    <div className="px-6 py-16 text-center">
+                        <p className="font-medium">لا توجد متاجر بعد</p>
+                        <p className="mt-1 text-sm text-muted-foreground">أضف أول متجر، أو ثبّت الوكيل على جهاز المتجر ليظهر هنا تلقائيًا.</p>
+                    </div>
+                ) : visible.length === 0 ? (
+                    <p className="px-6 py-12 text-center text-sm text-muted-foreground">
+                        {filter === 'attention' && needle === '' ? 'كل المتاجر تعمل كما يجب.' : 'لا توجد متاجر مطابقة للبحث.'}
+                    </p>
+                ) : (
+                    <Table>
+                        <TableHeader>
+                            <TableRow className="hover:bg-transparent">
+                                <TableHead className="w-10 ps-4">
+                                    <Checkbox
+                                        checked={allSelected}
+                                        onCheckedChange={(checked) => toggleAll(checked === true)}
+                                        disabled={selectable.length === 0}
+                                        aria-label="تحديد كل المتاجر التي لها وكيل"
+                                    />
+                                </TableHead>
+                                <TableHead>المتجر</TableHead>
+                                <TableHead>الوكيل</TableHead>
+                                <TableHead>النسخ الاحتياطي</TableHead>
+                                <TableHead>آخر اتصال</TableHead>
+                                <TableHead>آخر تحديث</TableHead>
+                                <TableHead className="w-0 pe-4">
+                                    <span className="sr-only">الإجراءات</span>
+                                </TableHead>
+                            </TableRow>
+                        </TableHeader>
+                        <TableBody>
+                            {visible.map(({ instance, agent, backup, health }) => (
+                                <TableRow key={instance.id} className="group">
+                                    <TableCell className="relative ps-4">
+                                        <span aria-hidden className={cn('absolute inset-y-0 start-0 w-[3px]', TONE_BG[health.tone])} />
                                         <Checkbox
-                                            checked={allSelected}
-                                            onCheckedChange={(checked) => toggleAll(checked === true)}
-                                            disabled={selectable.length === 0}
-                                            aria-label="تحديد الكل"
+                                            checked={selected.includes(instance.id)}
+                                            onCheckedChange={(checked) => toggleOne(instance.id, checked === true)}
+                                            disabled={!agent}
+                                            aria-label={`تحديد ${instance.app_name}`}
                                         />
-                                    </TableHead>
-                                    <TableHead>الوكيل</TableHead>
-                                    <TableHead>الحالة</TableHead>
-                                    <TableHead>النسخ الاحتياطي</TableHead>
-                                    <TableHead>النسخة</TableHead>
-                                    <TableHead>الرابط</TableHead>
-                                    <TableHead>آخر اتصال</TableHead>
-                                    <TableHead>آخر نشر</TableHead>
-                                    <TableHead>الإعدادات</TableHead>
-                                    <TableHead className="text-right">الإجراءات</TableHead>
-                                </TableRow>
-                            </TableHeader>
-                            <TableBody>
-                                {instances.map((instance) => (
-                                    <TableRow key={instance.id}>
-                                        <TableCell>
-                                            <Checkbox
-                                                checked={selected.includes(instance.id)}
-                                                onCheckedChange={(checked) => toggleOne(instance.id, checked === true)}
-                                                disabled={!agentOf(instance)}
-                                                aria-label={`تحديد ${instance.app_name}`}
-                                            />
-                                        </TableCell>
-                                        <TableCell>
-                                            <AgentBadge agent={agentOf(instance)} />
-                                        </TableCell>
-                                        <TableCell>
-                                            <div className="flex items-center space-x-2">
-                                                {getStatusIcon(instance.status, instance.is_online)}
-                                                <Badge variant={instance.status === 'running' ? 'default' : 'secondary'}>
-                                                    {instance.status === 'running' ? 'يعمل' :
-                                                     instance.status === 'maintenance' ? 'صيانة' :
-                                                     instance.status === 'stopped' ? 'متوقف' : 'خطأ'}
-                                                </Badge>
-                                            </div>
-                                        </TableCell>
-                                        <TableCell>
-                                            <Link href={route('app-instances.show', instance.id)} className="hover:underline">
-                                                <BackupIndicator backup={backupOf(instance)} nowMs={now} />
+                                    </TableCell>
+                                    <TableCell className="min-w-56">
+                                        <div className="flex flex-wrap items-center gap-2">
+                                            <Link href={route('app-instances.show', instance.id)} className="font-medium hover:underline">
+                                                {instance.app_name}
                                             </Link>
-                                        </TableCell>
-                                        <TableCell>
-                                            <div>
-                                                <Link href={route('app-instances.show', instance.id)} className="font-medium hover:underline">
-                                                    {instance.app_name}
-                                                </Link>
-                                                <div className="text-sm text-muted-foreground">{instance.app_id}</div>
-                                            </div>
-                                        </TableCell>
-                                        <TableCell>
+                                            {!instance.is_active && <Tag tone="bad">غير نشط</Tag>}
+                                            {instance.auto_deploy && <Tag>تحديث تلقائي</Tag>}
+                                            {instance.status !== 'running' && (
+                                                <Tag tone="warn">{LEGACY_STATUS[instance.status] ?? instance.status}</Tag>
+                                            )}
+                                        </div>
+                                        <div className="mt-0.5 flex flex-wrap items-center gap-x-3 text-muted-foreground">
+                                            <span className="data">{instance.app_id}</span>
                                             <a
                                                 href={instance.external_url}
                                                 target="_blank"
                                                 rel="noopener noreferrer"
-                                                className="text-blue-600 hover:underline"
+                                                className="data hover:text-signal hover:underline"
                                             >
-                                                {instance.external_url}
+                                                {instance.external_url.replace(/^https?:\/\//, '')}
                                             </a>
-                                        </TableCell>
-                                        <TableCell>
-                                            <div className={`text-sm ${instance.is_online ? 'text-green-600' : 'text-red-600'}`}>
-                                                {instance.last_ping_formatted}
-                                            </div>
-                                        </TableCell>
-                                        <TableCell>
-                                            <div className="text-sm text-muted-foreground">
-                                                {instance.last_deploy_formatted}
-                                            </div>
-                                        </TableCell>
-                                        <TableCell>
-                                            <div className="flex space-x-2">
-                                                {instance.auto_deploy && (
-                                                    <Badge variant="outline">نشر تلقائي</Badge>
-                                                )}
-                                                {!instance.is_active && (
-                                                    <Badge variant="destructive">غير نشط</Badge>
-                                                )}
-                                            </div>
-                                        </TableCell>
-                                        <TableCell className="text-right">
-                                            <div className="flex items-center justify-end gap-2">
-                                            {agentOf(instance) ? (
-                                                <Button size="sm" onClick={() => deployViaAgent(instance)}>
-                                                    <RefreshCw className="h-4 w-4 mr-2" />
+                                        </div>
+                                    </TableCell>
+                                    <TableCell>
+                                        <AgentBadge agent={agent} />
+                                    </TableCell>
+                                    <TableCell>
+                                        <Link href={route('app-instances.show', instance.id)} className="hover:underline">
+                                            <BackupIndicator backup={backup} nowMs={now} />
+                                        </Link>
+                                    </TableCell>
+                                    <TableCell
+                                        className={cn('text-sm', (agent ? agent.online : instance.is_online) ? 'text-foreground' : 'text-bad')}
+                                    >
+                                        {formatAgo(agent?.last_heartbeat_at ?? instance.last_ping_at, now)}
+                                    </TableCell>
+                                    <TableCell className="text-sm text-muted-foreground">
+                                        {instance.last_deploy_at ? formatAgo(instance.last_deploy_at, now) : 'لم يُحدَّث بعد'}
+                                    </TableCell>
+                                    <TableCell className="pe-4">
+                                        <div className="flex items-center justify-end gap-1">
+                                            {agent ? (
+                                                <Button size="sm" variant="outline" onClick={() => deployViaAgent(instance)}>
+                                                    <RefreshCw />
                                                     تحديث
                                                 </Button>
                                             ) : (
@@ -467,14 +524,19 @@ export default function Index({ instances, server_time }: IndexProps) {
                                                     onClick={() => handleAction(instance, 'deploy')}
                                                     disabled={isLoading[instance.id]}
                                                 >
-                                                    <RefreshCw className="h-4 w-4 mr-2" />
-                                                    تحديث (الطريقة القديمة)
+                                                    <RefreshCw />
+                                                    تحديث بالطريقة القديمة
                                                 </Button>
                                             )}
                                             <DropdownMenu>
                                                 <DropdownMenuTrigger asChild>
-                                                    <Button variant="ghost" className="h-8 w-8 p-0">
-                                                        <MoreHorizontal className="h-4 w-4" />
+                                                    <Button
+                                                        variant="ghost"
+                                                        size="icon"
+                                                        className="size-8"
+                                                        aria-label={`إجراءات ${instance.app_name}`}
+                                                    >
+                                                        <MoreHorizontal />
                                                     </Button>
                                                 </DropdownMenuTrigger>
                                                 <DropdownMenuContent align="end">
@@ -482,15 +544,15 @@ export default function Index({ instances, server_time }: IndexProps) {
                                                         onClick={() => handleAction(instance, 'status')}
                                                         disabled={isLoading[instance.id]}
                                                     >
-                                                        <RefreshCw className="h-4 w-4 mr-2" />
-                                                        تحديث الحالة
+                                                        <Activity />
+                                                        فحص الحالة
                                                     </DropdownMenuItem>
                                                     {instance.status === 'running' ? (
                                                         <DropdownMenuItem
                                                             onClick={() => handleAction(instance, 'stop')}
                                                             disabled={isLoading[instance.id]}
                                                         >
-                                                            <Square className="h-4 w-4 mr-2" />
+                                                            <Square />
                                                             إيقاف
                                                         </DropdownMenuItem>
                                                     ) : (
@@ -498,81 +560,64 @@ export default function Index({ instances, server_time }: IndexProps) {
                                                             onClick={() => handleAction(instance, 'start')}
                                                             disabled={isLoading[instance.id]}
                                                         >
-                                                            <Play className="h-4 w-4 mr-2" />
+                                                            <Play />
                                                             تشغيل
                                                         </DropdownMenuItem>
                                                     )}
                                                     <DropdownMenuItem onClick={() => openCustomScriptDialog(instance)}>
-                                                        <Terminal className="h-4 w-4 mr-2" />
+                                                        <Terminal />
                                                         تنفيذ أمر
                                                     </DropdownMenuItem>
                                                     <DropdownMenuItem onClick={() => openEditDialog(instance)}>
+                                                        <Pencil />
                                                         تعديل
                                                     </DropdownMenuItem>
-                                                    <DropdownMenuItem
-                                                        onClick={() => handleDelete(instance)}
-                                                        className="text-red-600"
-                                                    >
-                                                        حذف
+                                                    <DropdownMenuSeparator />
+                                                    <DropdownMenuItem onClick={() => handleDelete(instance)} variant="destructive">
+                                                        <Trash2 />
+                                                        حذف المتجر
                                                     </DropdownMenuItem>
                                                 </DropdownMenuContent>
                                             </DropdownMenu>
-                                            </div>
-                                        </TableCell>
-                                    </TableRow>
-                                ))}
-                            </TableBody>
-                        </Table>
-                    </CardContent>
-                </Card>
-            </div>
+                                        </div>
+                                    </TableCell>
+                                </TableRow>
+                            ))}
+                        </TableBody>
+                    </Table>
+                )}
+            </section>
 
             {/* Edit Dialog */}
             <Dialog open={showEditDialog} onOpenChange={setShowEditDialog}>
                 <DialogContent className="max-w-md">
                     <DialogHeader>
-                        <DialogTitle>تعديل النسخة</DialogTitle>
-                        <DialogDescription>
-                            تعديل معلومات النسخة
-                        </DialogDescription>
+                        <DialogTitle>تعديل المتجر</DialogTitle>
+                        <DialogDescription>غيّر اسم المتجر وإعداداته.</DialogDescription>
                     </DialogHeader>
 
-                    <div className="space-y-4">
+                    <div className="grid gap-4">
                         <div>
-                            <Label htmlFor="edit_app_name">اسم النسخة</Label>
-                            <Input
-                                id="edit_app_name"
-                                value={data.app_name}
-                                onChange={(e) => setData('app_name', e.target.value)}
-                            />
+                            <Label htmlFor="edit_app_name">اسم المتجر</Label>
+                            <Input id="edit_app_name" value={data.app_name} onChange={(e) => setData('app_name', e.target.value)} />
                         </div>
 
                         <div>
-                            <Label htmlFor="edit_description">الوصف</Label>
-                            <Textarea
-                                id="edit_description"
-                                value={data.description}
-                                onChange={(e) => setData('description', e.target.value)}
-                            />
+                            <Label htmlFor="edit_description">ملاحظات</Label>
+                            <Textarea id="edit_description" value={data.description} onChange={(e) => setData('description', e.target.value)} />
                         </div>
 
-                        <div className="flex items-center space-x-2">
-                            <Switch
-                                checked={data.auto_deploy}
-                                onCheckedChange={(checked) => setData('auto_deploy', checked)}
-                            />
-                            <Label>النشر التلقائي</Label>
+                        <div className="flex items-center gap-2.5">
+                            <Switch id="edit_auto_deploy" checked={data.auto_deploy} onCheckedChange={(checked) => setData('auto_deploy', checked)} />
+                            <Label htmlFor="edit_auto_deploy">التحديث التلقائي</Label>
                         </div>
 
-                        <div className="flex items-center space-x-2">
-                            <Switch
-                                checked={data.is_active}
-                                onCheckedChange={(checked) => setData('is_active', checked)}
-                            />
-                            <Label>نشط</Label>
+                        <div className="flex items-center gap-2.5">
+                            <Switch id="edit_is_active" checked={data.is_active} onCheckedChange={(checked) => setData('is_active', checked)} />
+                            <Label htmlFor="edit_is_active">نشط</Label>
                         </div>
 
-                        <div className="flex justify-end space-x-2">
+                        <div className="flex justify-end gap-2">
                             <Button variant="outline" onClick={() => setShowEditDialog(false)}>
                                 إلغاء
                             </Button>
@@ -588,35 +633,34 @@ export default function Index({ instances, server_time }: IndexProps) {
             <Dialog open={showCustomScriptDialog} onOpenChange={setShowCustomScriptDialog}>
                 <DialogContent className="max-w-md">
                     <DialogHeader>
-                        <DialogTitle>تنفيذ أمر مخصص</DialogTitle>
-                        <DialogDescription>
-                            تنفيذ أمر artisan على النسخة المحددة
-                        </DialogDescription>
+                        <DialogTitle>تنفيذ أمر</DialogTitle>
+                        <DialogDescription>يُنفَّذ أمر artisan على جهاز المتجر.</DialogDescription>
                     </DialogHeader>
 
-                    <div className="space-y-4">
+                    <div className="grid gap-4">
                         <div>
                             <Label htmlFor="command">الأمر</Label>
                             <Input
                                 id="command"
+                                dir="ltr"
+                                className="font-mono"
                                 value={scriptData.command}
                                 onChange={(e) => setScriptData('command', e.target.value)}
                                 placeholder="php artisan cache:clear"
                             />
-                            {scriptErrors.command && <p className="text-sm text-red-500">{scriptErrors.command}</p>}
+                            {scriptErrors.command && <p className="text-sm text-bad">{scriptErrors.command}</p>}
                         </div>
 
                         <div>
-                            <Label htmlFor="script_description">الوصف</Label>
+                            <Label htmlFor="script_description">سبب التنفيذ</Label>
                             <Input
                                 id="script_description"
                                 value={scriptData.description}
                                 onChange={(e) => setScriptData('description', e.target.value)}
-                                placeholder="وصف العملية..."
                             />
                         </div>
 
-                        <div className="flex justify-end space-x-2">
+                        <div className="flex justify-end gap-2">
                             <Button variant="outline" onClick={() => setShowCustomScriptDialog(false)}>
                                 إلغاء
                             </Button>
@@ -628,5 +672,40 @@ export default function Index({ instances, server_time }: IndexProps) {
                 </DialogContent>
             </Dialog>
         </AppLayout>
+    );
+}
+
+const LEGACY_STATUS: Record<string, string> = { maintenance: 'صيانة', stopped: 'متوقف', error: 'خطأ' };
+
+function Stat({ label, value, tone }: { label: string; value: number; tone?: Tone }) {
+    return (
+        <div className="flex items-baseline gap-1.5">
+            {tone && <span aria-hidden className={cn('size-2 translate-y-[-1px] self-center rounded-full', TONE_BG[tone])} />}
+            <dt className="order-last">{label}</dt>
+            <dd className={cn('font-semibold tabular-nums', tone ? TONE_TEXT[tone] : 'text-foreground')}>{value}</dd>
+        </div>
+    );
+}
+
+function Tag({ children, tone }: { children: ReactNode; tone?: 'warn' | 'bad' }) {
+    return (
+        <span
+            className={cn(
+                'rounded-sm border px-1.5 text-xs leading-5',
+                tone === 'bad' ? 'border-bad/30 text-bad' : tone === 'warn' ? 'border-warn/40 text-warn' : 'border-border text-muted-foreground',
+            )}
+        >
+            {children}
+        </span>
+    );
+}
+
+function Field({ id, label, error, children }: { id: string; label: string; error?: string; children: ReactNode }) {
+    return (
+        <div className="grid gap-1.5">
+            <Label htmlFor={id}>{label}</Label>
+            {children}
+            {error && <p className="text-sm text-bad">{error}</p>}
+        </div>
     );
 }

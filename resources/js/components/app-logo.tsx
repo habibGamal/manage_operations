@@ -1,14 +1,22 @@
-import AppLogoIcon from './app-logo-icon';
+import { cn } from '@/lib/utils';
 
-export default function AppLogo() {
+/** The fleet mark: four shop tiles, one lit. The same tile language is used by the fleet strip on the shops page. */
+export function AppMark({ className }: { className?: string }) {
     return (
-        <>
-            <div className="flex aspect-square size-8 items-center justify-center rounded-md bg-sidebar-primary text-sidebar-primary-foreground">
-                <AppLogoIcon className="size-5 fill-current text-white dark:text-black" />
-            </div>
-            <div className="ml-1 grid flex-1 text-left text-sm">
-                <span className="mb-0.5 truncate leading-tight font-semibold">Laravel Starter Kit</span>
-            </div>
-        </>
+        <svg viewBox="0 0 20 20" aria-hidden="true" className={cn('size-5 shrink-0', className)}>
+            <rect x="1" y="1" width="8" height="8" rx="1.5" className="fill-ok" />
+            <rect x="11" y="1" width="8" height="8" rx="1.5" fill="currentColor" opacity="0.85" />
+            <rect x="1" y="11" width="8" height="8" rx="1.5" fill="currentColor" opacity="0.85" />
+            <rect x="11" y="11" width="8" height="8" rx="1.5" fill="currentColor" opacity="0.85" />
+        </svg>
+    );
+}
+
+export default function AppLogo({ className }: { className?: string }) {
+    return (
+        <span className={cn('flex items-center gap-2.5', className)}>
+            <AppMark />
+            <span className="text-[0.95rem] leading-none font-semibold whitespace-nowrap">عمليات توربو</span>
+        </span>
     );
 }

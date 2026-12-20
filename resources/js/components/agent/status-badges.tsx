@@ -5,22 +5,14 @@ import type { AgentSummary, CommandStatus } from '@/types/agent';
 
 export function AgentBadge({ agent }: { agent: AgentSummary | null | undefined }) {
     if (!agent) {
-        return (
-            <Badge variant="outline" className="text-muted-foreground">
-                لم يُثبَّت
-            </Badge>
-        );
+        return <span className="text-sm text-muted-foreground">لم يُثبَّت</span>;
     }
 
-    return agent.online ? (
-        <Badge className="bg-green-600 text-white">
-            <span className="size-1.5 animate-pulse rounded-full bg-white" />
-            متصل
-        </Badge>
-    ) : (
-        <Badge variant="outline" className="border-red-300 text-red-600">
-            غير متصل
-        </Badge>
+    return (
+        <span className={cn('inline-flex items-center gap-2 text-sm', agent.online ? 'text-ok' : 'text-bad')}>
+            <span aria-hidden className={cn('size-2 rounded-full', agent.online ? 'bg-ok' : 'bg-bad')} />
+            {agent.online ? 'متصل' : 'غير متصل'}
+        </span>
     );
 }
 

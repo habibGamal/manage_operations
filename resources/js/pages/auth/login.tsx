@@ -1,9 +1,8 @@
-import { Head, useForm } from '@inertiajs/react';
+import { Head, useForm, usePage } from '@inertiajs/react';
 import { LoaderCircle } from 'lucide-react';
 import { FormEventHandler } from 'react';
 
 import InputError from '@/components/input-error';
-import TextLink from '@/components/text-link';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
@@ -16,16 +15,12 @@ type LoginForm = {
     remember: boolean;
 };
 
-interface LoginProps {
-    status?: string;
-    canResetPassword: boolean;
-}
-
-export default function Login({ status, canResetPassword }: LoginProps) {
+export default function Login({ status }: { status?: string }) {
+    const notice = usePage<{ flash?: { error?: string | null } }>().props.flash?.error;
     const { data, setData, post, processing, errors, reset } = useForm<Required<LoginForm>>({
         email: '',
         password: '',
-        remember: false,
+        remember: true,
     });
 
     const submit: FormEventHandler = (e) => {
@@ -36,75 +31,61 @@ export default function Login({ status, canResetPassword }: LoginProps) {
     };
 
     return (
-        <AuthLayout title="Log in to your account" description="Enter your email and password below to log in">
-            <Head title="Log in" />
+        <AuthLayout title="تسجيل الدخول" description="ادخل بالبريد الإلكتروني وكلمة المرور الخاصين بحسابك.">
+            <Head title="تسجيل الدخول" />
 
-            <form method="POST" className="flex flex-col gap-6" onSubmit={submit}>
-                <div className="grid gap-6">
-                    <div className="grid gap-2">
-                        <Label htmlFor="email">Email address</Label>
-                        <Input
-                            id="email"
-                            type="email"
-                            required
-                            autoFocus
-                            tabIndex={1}
-                            autoComplete="email"
-                            value={data.email}
-                            onChange={(e) => setData('email', e.target.value)}
-                            placeholder="email@example.com"
-                        />
-                        <InputError message={errors.email} />
-                    </div>
+            {notice && <p className="mb-6 rounded-md border border-warn/40 bg-warn/8 px-3 py-2 text-sm text-warn">{notice}</p>}
+            {status && <p className="mb-6 rounded-md border border-ok/30 bg-ok/8 px-3 py-2 text-sm text-ok">{status}</p>}
 
-                    <div className="grid gap-2">
-                        <div className="flex items-center">
-                            <Label htmlFor="password">Password</Label>
-                            {canResetPassword && (
-                                <TextLink href={route('password.request')} className="ml-auto text-sm" tabIndex={5}>
-                                    Forgot password?
-                                </TextLink>
-                            )}
-                        </div>
-                        <Input
-                            id="password"
-                            type="password"
-                            required
-                            tabIndex={2}
-                            autoComplete="current-password"
-                            value={data.password}
-                            onChange={(e) => setData('password', e.target.value)}
-                            placeholder="Password"
-                        />
-                        <InputError message={errors.password} />
-                    </div>
-
-                    <div className="flex items-center space-x-3">
-                        <Checkbox
-                            id="remember"
-                            name="remember"
-                            checked={data.remember}
-                            onClick={() => setData('remember', !data.remember)}
-                            tabIndex={3}
-                        />
-                        <Label htmlFor="remember">Remember me</Label>
-                    </div>
-
-                    <Button type="submit" className="mt-4 w-full" tabIndex={4} disabled={processing}>
-                        {processing && <LoaderCircle className="h-4 w-4 animate-spin" />}
-                        Log in
-                    </Button>
+            <form method="POST" className="grid gap-5" onSubmit={submit}>
+                <div className="grid gap-2">
+                    <Label htmlFor="email">البريد الإلكتروني</Label>
+                    <Input
+                        id="email"
+                        type="email"
+                        dir="ltr"
+                        required
+                        autoFocus
+                        autoComplete="username"
+                        value={data.email}
+                        onChange={(e) => setData('email', e.target.value)}
+                        className="h-11 text-start"
+                    />
+                    <InputError message={errors.email} />
                 </div>
 
-                <div className="text-center text-sm text-muted-foreground">
-                    Don't have an account?{' '}
-                    <TextLink href={route('register')} tabIndex={5}>
-                        Sign up
-                    </TextLink>
+                <div className="grid gap-2">
+                    <Label htmlFor="password">كلمة المرور</Label>
+                    <Input
+                        id="password"
+                        type="password"
+                        dir="ltr"
+                        required
+                        autoComplete="current-password"
+                        value={data.password}
+                        onChange={(e) => setData('password', e.target.value)}
+                        className="h-11"
+                    />
+                    <InputError message={errors.password} />
                 </div>
+
+                <div className="flex items-center gap-2.5">
+                    <Checkbox
+                        id="remember"
+                        name="remember"
+                        checked={data.remember}
+                        onCheckedChange={(checked) => setData('remember', checked === true)}
+                    />
+                    <Label htmlFor="remember" className="font-normal">
+                        تذكرني على هذا الجهاز
+                    </Label>
+                </div>
+
+                <Button type="submit" className="mt-2 h-11 w-full" disabled={processing}>
+                    {processing && <LoaderCircle className="size-4 animate-spin" />}
+                    دخول
+                </Button>
             </form>
-
-            {status && <div className="mb-4 text-center text-sm font-medium text-green-600">{status}</div>}
         </AuthLayout>
     );
 }

@@ -4,16 +4,11 @@ use App\Http\Controllers\AgentCommandController;
 use App\Http\Controllers\AppInstanceController;
 use App\Http\Controllers\BackupController;
 use Illuminate\Support\Facades\Route;
-use Inertia\Inertia;
 
-Route::get('/', function () {
-    return Inertia::render('welcome');
-})->name('home');
+// The first page: the login form for guests, the shops list for signed-in users.
+Route::get('/', fn () => redirect()->route(auth()->check() ? 'app-instances.index' : 'login'))->name('home');
 
-Route::middleware(['auth', 'verified'])->group(function () {
-    Route::get('dashboard', function () {
-        return Inertia::render('dashboard');
-    })->name('dashboard');
+Route::middleware('auth')->group(function () {
 
     // App Instance Management Routes
     Route::prefix('app-instances')->name('app-instances.')->group(function () {

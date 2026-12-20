@@ -130,7 +130,7 @@ export default function Show(props: ShowProps) {
     const stale = command.status === 'running' && isHeartbeatStale(agent, now);
 
     const crumbs = [
-        { title: 'إدارة النسخ', href: route('app-instances.index') },
+        { title: 'المتاجر', href: route('app-instances.index') },
         { title: instance.app_name, href: route('app-instances.show', instance.id) },
         { title: COMMAND_TYPE_LABELS[command.type] ?? command.type, href: '#' },
     ];
@@ -139,11 +139,11 @@ export default function Show(props: ShowProps) {
         <AppLayout breadcrumbs={crumbs}>
             <Head title={`${COMMAND_TYPE_LABELS[command.type] ?? command.type} - ${instance.app_name}`} />
 
-            <div dir="rtl" className="space-y-6 p-4">
+            <div className="space-y-6">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                     <div className="space-y-1">
                         <div className="flex flex-wrap items-center gap-3">
-                            <h1 className="text-2xl font-bold tracking-tight">
+                            <h1 className="text-2xl font-semibold">
                                 {COMMAND_TYPE_LABELS[command.type] ?? command.type} — {instance.app_name}
                             </h1>
                             <CommandStatusBadge status={command.status} />

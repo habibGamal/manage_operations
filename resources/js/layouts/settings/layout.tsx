@@ -1,68 +1,44 @@
-import Heading from '@/components/heading';
-import { Button } from '@/components/ui/button';
-import { Separator } from '@/components/ui/separator';
 import { cn } from '@/lib/utils';
-import { type NavItem } from '@/types';
-import { Link } from '@inertiajs/react';
+import { type SharedData } from '@/types';
+import { Link, usePage } from '@inertiajs/react';
 import { type PropsWithChildren } from 'react';
 
-const sidebarNavItems: NavItem[] = [
-    {
-        title: 'Profile',
-        href: '/settings/profile',
-        icon: null,
-    },
-    {
-        title: 'Password',
-        href: '/settings/password',
-        icon: null,
-    },
-    {
-        title: 'Appearance',
-        href: '/settings/appearance',
-        icon: null,
-    },
+const TABS = [
+    { title: 'بيانات الحساب', href: '/settings/profile' },
+    { title: 'كلمة المرور', href: '/settings/password' },
 ];
 
 export default function SettingsLayout({ children }: PropsWithChildren) {
-    // When server-side rendering, we only render the layout on the client...
-    if (typeof window === 'undefined') {
-        return null;
-    }
-
-    const currentPath = window.location.pathname;
+    const { ziggy } = usePage<SharedData>().props;
+    const path = new URL(ziggy.location).pathname;
 
     return (
-        <div className="px-4 py-6">
-            <Heading title="Settings" description="Manage your profile and account settings" />
+        <div className="max-w-2xl">
+            <h1 className="text-2xl font-semibold">الحساب</h1>
 
-            <div className="flex flex-col space-y-8 lg:flex-row lg:space-y-0 lg:space-x-12">
-                <aside className="w-full max-w-xl lg:w-48">
-                    <nav className="flex flex-col space-y-1 space-x-0">
-                        {sidebarNavItems.map((item, index) => (
-                            <Button
-                                key={`${item.href}-${index}`}
-                                size="sm"
-                                variant="ghost"
-                                asChild
-                                className={cn('w-full justify-start', {
-                                    'bg-muted': currentPath === item.href,
-                                })}
-                            >
-                                <Link href={item.href} prefetch>
-                                    {item.title}
-                                </Link>
-                            </Button>
-                        ))}
-                    </nav>
-                </aside>
+            <nav aria-label="أقسام الحساب" className="mt-5 flex gap-6 border-b">
+                {TABS.map((tab) => {
+                    const active = path === tab.href;
 
-                <Separator className="my-6 md:hidden" />
+                    return (
+                        <Link
+                            key={tab.href}
+                            href={tab.href}
+                            aria-current={active ? 'page' : undefined}
+                            className={cn(
+                                '-mb-px border-b-2 pb-2.5 text-sm transition-colors',
+                                active
+                                    ? 'border-foreground font-medium text-foreground'
+                                    : 'border-transparent text-muted-foreground hover:text-foreground',
+                            )}
+                        >
+                            {tab.title}
+                        </Link>
+                    );
+                })}
+            </nav>
 
-                <div className="flex-1 md:max-w-2xl">
-                    <section className="max-w-xl space-y-12">{children}</section>
-                </div>
-            </div>
+            <section className="mt-6 rounded-lg border bg-card p-5 sm:p-6">{children}</section>
         </div>
     );
 }

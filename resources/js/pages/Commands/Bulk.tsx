@@ -76,15 +76,15 @@ export default function Bulk({ rows: initialRows }: BulkProps) {
     return (
         <AppLayout
             breadcrumbs={[
-                { title: 'إدارة النسخ', href: route('app-instances.index') },
+                { title: 'المتاجر', href: route('app-instances.index') },
                 { title: 'تقدم التحديث', href: '#' },
             ]}
         >
             <Head title="تقدم التحديث" />
 
-            <div dir="rtl" className="space-y-6 p-4">
+            <div className="space-y-6">
                 <div>
-                    <h1 className="text-2xl font-bold tracking-tight">تقدم التحديث</h1>
+                    <h1 className="text-2xl font-semibold">تقدم التحديث</h1>
                     <p className="text-sm text-muted-foreground">
                         اكتمل {done} من {rows.length}
                         {succeeded > 0 && ` · نجح ${succeeded}`}
