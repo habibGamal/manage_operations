@@ -20,7 +20,7 @@ import { useEcho } from '@laravel/echo-react';
 import axios from 'axios';
 import { Activity, MoreHorizontal, Pencil, Play, Plus, RefreshCw, Search, Square, Terminal, Trash2 } from 'lucide-react';
 import type { ReactNode } from 'react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
 
 interface AppInstance {
@@ -57,6 +57,8 @@ export default function Index({ instances, server_time }: IndexProps) {
     const [selected, setSelected] = useState<number[]>([]);
     const [agentOverrides, setAgentOverrides] = useState<Record<number, AgentSummary>>({});
     const [backupOverrides, setBackupOverrides] = useState<Record<number, BackupSummary>>({});
+    const [pings, setPings] = useState<Record<number, PingState>>({});
+    const [checking, setChecking] = useState(false);
     const [filter, setFilter] = useState<'all' | 'attention'>('all');
     const [query, setQuery] = useState('');
     const now = useNow(15000, server_time);
@@ -80,6 +82,51 @@ export default function Index({ instances, server_time }: IndexProps) {
         },
         [],
     );
+
+    // Ask every shop for its status every 5 seconds while this page is visible.
+    // The next check starts only after the previous one answered, so slow shops never pile up requests.
+    useEffect(() => {
+        let stopped = false;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+
+        const schedule = () => {
+            if (!stopped) timer = setTimeout(check, CHECK_EVERY_MS);
+        };
+
+        const check = async () => {
+            if (stopped) return;
+            if (document.visibilityState !== 'visible') return schedule();
+
+            setChecking(true);
+            try {
+                const { data } = await axios.post<{ instances: (PingState & { id: number })[] }>(route('app-instances.check-all'));
+                setPings(Object.fromEntries(data.instances.map(({ id, ...ping }) => [id, ping])));
+            } catch {
+                // a failed round is simply retried on the next tick
+            } finally {
+                setChecking(false);
+                schedule();
+            }
+        };
+
+        const onVisible = () => {
+            if (document.visibilityState === 'visible') {
+                clearTimeout(timer);
+                check();
+            }
+        };
+
+        check();
+        document.addEventListener('visibilitychange', onVisible);
+
+        return () => {
+            stopped = true;
+            clearTimeout(timer);
+            document.removeEventListener('visibilitychange', onVisible);
+        };
+    }, []);
+
+    const pingOf = (instance: AppInstance): PingState => pings[instance.id] ?? instance;
 
     const backupOf = (instance: AppInstance): BackupSummary => backupOverrides[instance.id] ?? instance.backup;
 
@@ -263,8 +310,20 @@ export default function Index({ instances, server_time }: IndexProps) {
     const rows = instances.map((instance) => {
         const agent = agentOf(instance);
         const backup = backupOf(instance);
+        const ping = pingOf(instance);
 
-        return { instance, agent, backup, health: shopHealth({ is_active: instance.is_active, agent, backup }) };
+        return {
+            instance: { ...instance, ...ping },
+            agent,
+            backup,
+            health: shopHealth({
+                is_active: instance.is_active,
+                agent,
+                backup,
+                legacy_online: ping.is_online,
+                legacy_pinged: ping.last_ping_at !== null,
+            }),
+        };
     });
 
     const counts = {
@@ -416,15 +475,30 @@ export default function Index({ instances, server_time }: IndexProps) {
                             </button>
                         ))}
                     </div>
-                    <div className="relative w-full sm:w-64">
-                        <Search className="pointer-events-none absolute start-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-                        <Input
-                            value={query}
-                            onChange={(e) => setQuery(e.target.value)}
-                            placeholder="ابحث باسم المتجر أو معرّفه"
-                            aria-label="بحث"
-                            className="ps-8"
-                        />
+                    <div className="flex w-full flex-wrap items-center gap-3 sm:w-auto">
+                        <span
+                            className="flex items-center gap-2 text-xs text-muted-foreground"
+                            title="تُفحص حالة كل المتاجر كل 5 ثوانٍ ما دامت الصفحة مفتوحة"
+                        >
+                            <span
+                                aria-hidden
+                                className={cn(
+                                    'size-1.5 rounded-full bg-signal transition-opacity',
+                                    checking ? 'animate-pulse opacity-100' : 'opacity-40',
+                                )}
+                            />
+                            فحص تلقائي كل 5 ثوانٍ
+                        </span>
+                        <div className="relative w-full sm:w-64">
+                            <Search className="pointer-events-none absolute start-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+                            <Input
+                                value={query}
+                                onChange={(e) => setQuery(e.target.value)}
+                                placeholder="ابحث باسم المتجر أو معرّفه"
+                                aria-label="بحث"
+                                className="ps-8"
+                            />
+                        </div>
                     </div>
                 </div>
 
@@ -674,6 +748,10 @@ export default function Index({ instances, server_time }: IndexProps) {
         </AppLayout>
     );
 }
+
+const CHECK_EVERY_MS = 5000;
+
+type PingState = Pick<AppInstance, 'status' | 'is_online' | 'last_ping_at'>;
 
 const LEGACY_STATUS: Record<string, string> = { maintenance: 'صيانة', stopped: 'متوقف', error: 'خطأ' };
 

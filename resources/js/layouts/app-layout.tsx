@@ -8,7 +8,7 @@ import { cn } from '@/lib/utils';
 import { type BreadcrumbItem, type SharedData } from '@/types';
 import { Link, usePage } from '@inertiajs/react';
 import { ChevronLeft } from 'lucide-react';
-import { type ReactNode } from 'react';
+import { type ReactNode, useEffect, useState } from 'react';
 import { Toaster } from 'sonner';
 
 interface AppLayoutProps {
@@ -26,6 +26,7 @@ export default function AppLayout({ children, breadcrumbs = [] }: AppLayoutProps
     const path = new URL(ziggy.location).pathname;
 
     useFlashToasts();
+    const dark = useIsDark();
 
     return (
         <div className="flex min-h-screen flex-col">
@@ -97,7 +98,39 @@ export default function AppLayout({ children, breadcrumbs = [] }: AppLayoutProps
                 {children}
             </main>
 
-            <Toaster dir="rtl" position="bottom-left" richColors closeButton toastOptions={{ style: { fontFamily: 'inherit' } }} />
+            <Toaster
+                dir="rtl"
+                position="bottom-left"
+                theme={dark ? 'dark' : 'light'}
+                closeButton
+                toastOptions={{
+                    style: { fontFamily: 'inherit' },
+                    classNames: {
+                        toast: '!bg-card !text-card-foreground !border-border !shadow-md',
+                        description: '!text-muted-foreground',
+                        closeButton: '!bg-card !text-muted-foreground !border-border',
+                        success: '[&_[data-icon]]:!text-ok',
+                        error: '!border-bad/40 [&_[data-icon]]:!text-bad',
+                        warning: '[&_[data-icon]]:!text-warn',
+                        info: '[&_[data-icon]]:!text-signal',
+                    },
+                }}
+            />
         </div>
     );
+}
+
+/** Follows the `dark` class on <html>, which the theme button and the device setting both drive. */
+function useIsDark() {
+    const [dark, setDark] = useState(() => typeof document !== 'undefined' && document.documentElement.classList.contains('dark'));
+
+    useEffect(() => {
+        const html = document.documentElement;
+        const observer = new MutationObserver(() => setDark(html.classList.contains('dark')));
+        observer.observe(html, { attributes: true, attributeFilter: ['class'] });
+
+        return () => observer.disconnect();
+    }, []);
+
+    return dark;
 }
