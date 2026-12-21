@@ -15,8 +15,10 @@ class CommandDispatcher
      * Queue a command for the instance's agent.
      *
      * @param  array<string, mixed>  $args
+     * @param  ?string  $label  who asked when it was not an operator, e.g. the POS user (agent-protocol 9.3)
+     * @param  ?int  $ttlSeconds  how long the command stays valid (default: config agent.command_ttl_seconds)
      */
-    public function dispatch(AppInstance $instance, string $type, ?User $by = null, array $args = []): AgentCommand
+    public function dispatch(AppInstance $instance, string $type, ?User $by = null, array $args = [], ?string $label = null, ?int $ttlSeconds = null): AgentCommand
     {
         $command = AgentCommand::create([
             'app_instance_id' => $instance->id,
@@ -24,8 +26,9 @@ class CommandDispatcher
             'args' => $args,
             'status' => CommandStatus::Queued,
             'issued_by' => $by?->id,
+            'issued_by_label' => $label,
             'issued_at' => now(),
-            'expires_at' => now()->addSeconds((int) config('agent.command_ttl_seconds')),
+            'expires_at' => now()->addSeconds($ttlSeconds ?? (int) config('agent.command_ttl_seconds')),
         ]);
 
         $this->broadcaster->commandStatus($command);

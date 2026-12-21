@@ -197,6 +197,7 @@ type Finish struct {
 	Before   *string
 	After    *string
 	Deploy   bool
+	Verify   map[string]any // backup.verify result (9.1), sent as finished.data.verify
 }
 
 func (e *Emitter) Finish(f Finish) {
@@ -209,6 +210,9 @@ func (e *Emitter) Finish(f Finish) {
 	if f.Deploy {
 		d["pos_version_before"] = f.Before
 		d["pos_version_after"] = f.After
+	}
+	if f.Verify != nil {
+		d["verify"] = f.Verify
 	}
 	e.ob.Add("finished", d)
 	e.ob.Kick()

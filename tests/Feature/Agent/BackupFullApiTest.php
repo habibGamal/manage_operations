@@ -254,7 +254,7 @@ test('completing a db copy queues a shadow rebuild only when the shadow feature 
     $finish(['made_at' => '2026-12-19T01:00:03Z', 'binlog_file' => 'binlog.000400']);
     Bus::assertDispatchedTimes(ShadowRebuild::class, 0); // same bytes = same (epoch, kind, sha256): the first db copy is reused
 
-    $other = ['chunks' => [str_repeat('q', 10), 'r', ]];
+    $other = ['chunks' => [str_repeat('q', 10), 'r']];
     $id = $this->postJson('/api/agent/v1/backup/fulls', fullBody([], $other['chunks']) + [], $this->bearer($key))->json('id');
     fullPutChunk($key, $id, 0, $other['chunks'][0])->assertOk();
     fullPutChunk($key, $id, 1, $other['chunks'][1])->assertOk();
@@ -348,8 +348,19 @@ test('the shop page carries full copies and downloads need a signed-in user', fu
         ->where('backup.shadow.enabled', false));
 
     $url = "/app-instances/{$instance->id}/backup/fulls/{$id}/download";
-    $this->actingAs($user)->get($url)->assertOk()->assertDownload("db-nemis-20261218-010003.sql.gz");
+    $this->actingAs($user)->get($url)->assertOk()->assertDownload('db-nemis-20261218-010003.sql.gz');
 
     auth()->logout();
     $this->get($url)->assertRedirect('/login');
+});
+
+test('the shadow database takes the shop database charset sent with the db copy', function () {
+    $full = new \App\Models\BackupFull(['db_charset' => 'latin1', 'db_collation' => 'latin1_swedish_ci']);
+    expect(\App\Services\Backup\ShadowDatabase::databaseDefaults($full))->toBe('CHARACTER SET latin1 COLLATE latin1_swedish_ci');
+
+    $unknown = new \App\Models\BackupFull(['db_charset' => null]);
+    expect(\App\Services\Backup\ShadowDatabase::databaseDefaults($unknown))->toBe('CHARACTER SET utf8mb4');
+
+    $bad = new \App\Models\BackupFull(['db_charset' => 'x; DROP', 'db_collation' => 'y']);
+    expect(\App\Services\Backup\ShadowDatabase::databaseDefaults($bad))->toBe('CHARACTER SET utf8mb4');
 });

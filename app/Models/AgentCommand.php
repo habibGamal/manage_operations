@@ -28,6 +28,8 @@ class AgentCommand extends Model
 
     public const TYPE_BACKUP_RESTORE = 'backup.restore';
 
+    public const TYPE_BACKUP_VERIFY = 'backup.verify';
+
     /** Types the generic "send command" endpoint accepts (backup.* go through BackupController). */
     public const TYPES = [self::TYPE_DEPLOY, self::TYPE_PING];
 
@@ -38,6 +40,7 @@ class AgentCommand extends Model
         self::TYPE_BACKUP_APPLY_CONFIG,
         self::TYPE_BACKUP_FULL_NOW,
         self::TYPE_BACKUP_RESTORE,
+        self::TYPE_BACKUP_VERIFY,
     ];
 
     protected $fillable = [
@@ -46,6 +49,7 @@ class AgentCommand extends Model
         'args',
         'status',
         'issued_by',
+        'issued_by_label',
         'issued_at',
         'expires_at',
         'delivered_at',
@@ -108,6 +112,7 @@ class AgentCommand extends Model
             'type' => $this->type,
             'status' => $this->status->value,
             'issued_by' => $this->issuer?->name,
+            'issued_by_label' => $this->issued_by_label,
             'issued_at' => $this->issued_at?->toIso8601String(),
             'expires_at' => $this->expires_at?->toIso8601String(),
             'delivered_at' => $this->delivered_at?->toIso8601String(),

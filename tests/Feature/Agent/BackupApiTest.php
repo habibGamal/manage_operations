@@ -72,7 +72,7 @@ test('head of an instance that never enabled backup', function () {
         ->assertOk()
         ->assertExactJson([
             'enabled' => false, 'epoch' => null, 'interval_minutes' => 30, 'full_every_days' => 7, 'full_hour' => 3,
-            'last_seq' => 0, 'last_chain' => '', 'last_gtid_to' => '',
+            'last_seq' => 0, 'last_chain' => '', 'last_gtid_to' => '', 'last_verify' => null,
         ]);
 });
 
@@ -84,7 +84,7 @@ test('head reports the last stored piece of the current epoch', function () {
         ->assertOk()
         ->assertExactJson([
             'enabled' => true, 'epoch' => 'epoch-1', 'interval_minutes' => 30, 'full_every_days' => 7, 'full_hour' => 3,
-            'last_seq' => 1, 'last_chain' => BK_CHAIN1, 'last_gtid_to' => '[0-1-200]',
+            'last_seq' => 1, 'last_chain' => BK_CHAIN1, 'last_gtid_to' => '[0-1-200]', 'last_verify' => null,
         ]);
 });
 

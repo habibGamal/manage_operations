@@ -113,23 +113,25 @@ type Agent struct {
 	NotConfiguredCheck    time.Duration
 
 	// Backup tunables (protocol section 7).
-	BackupTick        time.Duration // scheduler wake-up
-	BackupRecheck     time.Duration // retry delay while needs_restart / disabled / permanent errors
-	BackupInfoEvery   time.Duration // refresh of the cached binlog state between cycles
-	BackupStepTimeout time.Duration // lock wait and cycle budget of deploy's backup step (120 s)
-	BackupNowTimeout  time.Duration // budget of backup.now
-	UploadTimeout     time.Duration // one piece upload
-	DBVerifyTimeout   time.Duration // wait for MariaDB after the restart
-	DBVerifyDelay     time.Duration
-	IntervalOverride  time.Duration // tests: replaces interval_minutes
-	FullChunkSize     int64         // 8 MiB unless a test sets it
-	FullOff           bool          // tests: never start a full copy by schedule
-	FullMaxFails      int           // consecutive upload failures before a copy waits for the scheduler
-	FullStartWait     time.Duration // how long backup.full_now waits for the dump
-	RestoreTimeout    time.Duration // whole backup.restore
-	RestoreDLFails    int           // consecutive download failures before backup.restore gives up
-	UploadHTTP        *http.Client  // tests; default has no overall timeout
-	bk                *backupState
+	BackupTick           time.Duration // scheduler wake-up
+	BackupRecheck        time.Duration // retry delay while needs_restart / disabled / permanent errors
+	BackupInfoEvery      time.Duration // refresh of the cached binlog state between cycles
+	BackupStepTimeout    time.Duration // lock wait and cycle budget of deploy's backup step (120 s)
+	BackupNowTimeout     time.Duration // budget of backup.now
+	UploadTimeout        time.Duration // one piece upload
+	DBVerifyTimeout      time.Duration // wait for MariaDB after the restart
+	DBVerifyDelay        time.Duration
+	IntervalOverride     time.Duration // tests: replaces interval_minutes
+	FullChunkSize        int64         // 8 MiB unless a test sets it
+	FullOff              bool          // tests: never start a full copy by schedule
+	FullMaxFails         int           // consecutive upload failures before a copy waits for the scheduler
+	FullStartWait        time.Duration // how long backup.full_now waits for the dump
+	RestoreTimeout       time.Duration // whole backup.restore
+	RestoreDLFails       int           // consecutive download failures before backup.restore gives up
+	LocalConnectedWithin time.Duration // tests; 0 = 90 s
+	VerifyTimeout        time.Duration // whole backup.verify script (9.1); 0 = 30 min
+	UploadHTTP           *http.Client  // tests; default has no overall timeout
+	bk                   *backupState
 
 	mu      sync.Mutex
 	cfg     *Config
@@ -143,6 +145,12 @@ type Agent struct {
 	status  Status
 	posVer  string
 	posVerT time.Time
+
+	// local API (protocol 9.2); guarded by mu
+	lastContact time.Time // last successful (2xx) answer of the server
+	lastVer     *lastVerify
+	lastVerPoll time.Time // last time the local status asked the server for last_verify
+	localBound  string    // address the local API listens on (tests)
 }
 
 func NewAgent(p Paths, log *Logger, version string) *Agent {
@@ -324,8 +332,8 @@ func (a *Agent) ensureEnrolled(ctx context.Context) error {
 	return ctx.Err()
 }
 
-// request does one authenticated JSON request. out is decoded on HTTP 200.
-func (a *Agent) request(ctx context.Context, method, path string, in, out any) (int, error) {
+// rawRequest does one authenticated JSON request and returns the status and body.
+func (a *Agent) rawRequest(ctx context.Context, method, path string, in any) (int, []byte, error) {
 	a.mu.Lock()
 	base, key := a.baseURL(), ""
 	if a.cfg != nil {
@@ -336,13 +344,13 @@ func (a *Agent) request(ctx context.Context, method, path string, in, out any) (
 	if in != nil {
 		b, err := json.Marshal(in)
 		if err != nil {
-			return 0, err
+			return 0, nil, err
 		}
 		body = bytes.NewReader(b)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, base+path, body)
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
@@ -350,16 +358,30 @@ func (a *Agent) request(ctx context.Context, method, path string, in, out any) (
 	req.Header.Set("X-Agent-Version", a.Version)
 	resp, err := a.HTTP.Do(req)
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	defer resp.Body.Close()
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
-	if resp.StatusCode == http.StatusOK && out != nil {
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		a.mu.Lock()
+		a.lastContact = time.Now()
+		a.mu.Unlock()
+	}
+	return resp.StatusCode, data, nil
+}
+
+// request does one authenticated JSON request. out is decoded on HTTP 200.
+func (a *Agent) request(ctx context.Context, method, path string, in, out any) (int, error) {
+	st, data, err := a.rawRequest(ctx, method, path, in)
+	if err != nil {
+		return 0, err
+	}
+	if st == http.StatusOK && out != nil {
 		if err := json.Unmarshal(data, out); err != nil {
-			return resp.StatusCode, fmt.Errorf("bad JSON from server: %w", err)
+			return st, fmt.Errorf("bad JSON from server: %w", err)
 		}
 	}
-	return resp.StatusCode, nil
+	return st, nil
 }
 
 // call is request plus re-enroll-and-retry on 401.
@@ -373,6 +395,19 @@ func (a *Agent) call(ctx context.Context, method, path string, in, out any) (int
 		return st, err
 	}
 	return a.request(ctx, method, path, in, out)
+}
+
+// callRaw is rawRequest plus re-enroll-and-retry on 401.
+func (a *Agent) callRaw(ctx context.Context, method, path string, in any) (int, []byte, error) {
+	key := a.agentKey()
+	st, data, err := a.rawRequest(ctx, method, path, in)
+	if err != nil || st != http.StatusUnauthorized {
+		return st, data, err
+	}
+	if err := a.reenroll(ctx, key); err != nil {
+		return st, data, err
+	}
+	return a.rawRequest(ctx, method, path, in)
 }
 
 // ---- main loop ----
@@ -415,7 +450,13 @@ func (a *Agent) Run(ctx context.Context) error {
 	var bg sync.WaitGroup
 	defer func() { stopBg(); bg.Wait(); a.bk.fullWG.Wait() }()
 	a.backupInit(ctx)
-	bg.Add(2)
+	bg.Add(3)
+	go func() {
+		defer bg.Done()
+		if err := a.startLocalAPI(ctx); err != nil && !errors.Is(err, errLocalDisabled) {
+			a.Log.Errorf("local api not started: %v", err)
+		}
+	}()
 	go func() { defer bg.Done(); a.heartbeatLoop(ctx) }()
 	go func() { defer bg.Done(); a.backupLoop(ctx) }()
 	a.recoverOutboxes(ctx)

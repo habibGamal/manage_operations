@@ -32,6 +32,12 @@ class BackupHealth
     /** Waiting pieces older than this make the light yellow. */
     public const WAITING_SECONDS = 45 * 60;
 
+    /** Seconds without a piece after which the light is red (also the `behind` alert threshold). */
+    public static function overdueSeconds(int $intervalMinutes): int
+    {
+        return max(self::OVERDUE_SECONDS, ($intervalMinutes * 2 + 30) * 60);
+    }
+
     /**
      * @param  bool  $enabled  the server's wish (backup_settings.enabled)
      * @param  ?string  $state  agent-reported: off|needs_restart|active|error|chain_mismatch, null when it never reported
@@ -54,7 +60,7 @@ class BackupHealth
         $now ??= Carbon::now();
         // Longer intervals stretch the thresholds so a 60-minute schedule is not yellow every hour.
         $fresh = max(self::FRESH_SECONDS, ($intervalMinutes + 15) * 60);
-        $overdue = max(self::OVERDUE_SECONDS, ($intervalMinutes * 2 + 30) * 60);
+        $overdue = self::overdueSeconds($intervalMinutes);
 
         if (! $enabled) {
             return self::result(self::GREY, 'disabled');

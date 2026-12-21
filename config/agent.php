@@ -36,4 +36,16 @@ return [
         // Seconds a single import / replay may run.
         'timeout' => (int) env('SHADOW_TIMEOUT_SECONDS', 7200),
     ],
+
+    // Nightly check and alerts (protocol 9).
+    'backup' => [
+        // Hour (Africa/Cairo) at which `backup:verify` asks every shop for its table fingerprints.
+        'verify_hour' => (int) env('BACKUP_VERIFY_HOUR', 2),
+        // A verify command waits this long for a shop that is switched off at night.
+        'verify_ttl_seconds' => 12 * 3600,
+        // Comma separated e-mail addresses for backup alerts; empty = alerts are only shown on the page.
+        'alert_emails' => env('BACKUP_ALERT_EMAILS', ''),
+        // A shop with no heartbeat for longer than this raises the `silent` alert.
+        'alert_silent_hours' => (int) env('BACKUP_ALERT_SILENT_HOURS', 12),
+    ],
 ];

@@ -21,6 +21,7 @@ export const COMMAND_TYPE_LABELS: Record<string, string> = {
     'backup.apply_config': 'إعادة تشغيل قاعدة البيانات لتفعيل النسخ',
     'backup.full_now': 'نسخة كاملة فورية',
     'backup.restore': 'استعادة قاعدة البيانات',
+    'backup.verify': 'فحص مطابقة قاعدة البيانات',
 };
 
 export const MAIN_DEPLOY_STEPS = ['backup', 'maintenance_on', 'pull', 'deploy_sh', 'db_config', 'maintenance_off', 'health'];
@@ -199,4 +200,9 @@ export function commandElapsedSeconds(command: CommandSummary, nowMs: number): n
     const end = command.finished_at ? new Date(command.finished_at).getTime() : nowMs;
 
     return Math.max(0, (end - start) / 1000);
+}
+
+/** Who asked for a command: the shop's POS user (protocol 9.3) or the operator. */
+export function issuerText(command: Pick<CommandSummary, 'issued_by' | 'issued_by_label'>): string | null {
+    return command.issued_by_label ? `من نظام نقاط البيع: ${command.issued_by_label}` : command.issued_by;
 }

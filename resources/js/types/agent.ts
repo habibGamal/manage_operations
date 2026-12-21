@@ -20,6 +20,8 @@ export interface CommandSummary {
     type: 'deploy' | 'ping' | string;
     status: CommandStatus;
     issued_by: string | null;
+    /** the POS user name when the shop's POS asked for it (protocol 9.3) */
+    issued_by_label: string | null;
     issued_at: string | null;
     expires_at: string | null;
     delivered_at: string | null;
@@ -115,6 +117,43 @@ export interface BackupSummary {
     restores: BackupRestoreSummary[];
     restore_window: { from: string } | null;
     shadow: BackupShadowSummary | null;
+    // protocol 9
+    alerts: BackupAlertSummary[];
+    verify: { last: BackupVerificationSummary | null; history: BackupVerificationSummary[] } | null;
+}
+
+export type BackupAlertKey = 'behind' | 'silent' | 'chain' | 'full_copy' | 'verify' | 'shadow';
+
+export interface BackupAlertSummary {
+    id: number;
+    key: BackupAlertKey;
+    title: string;
+    detail: string | null;
+    started_at: string | null;
+}
+
+export type BackupVerificationStatus = 'waiting_shadow' | 'match' | 'mismatch' | 'error';
+
+export interface BackupDifferingTable {
+    table: string;
+    shop_rows: number | null;
+    shadow_rows: number | null;
+    shop_crc: number | null;
+    shadow_crc: number | null;
+}
+
+export interface BackupVerificationSummary {
+    id: number;
+    command_id: string;
+    status: BackupVerificationStatus;
+    snapshot_file: string;
+    taken_at: string | null;
+    checked_at: string | null;
+    created_at: string | null;
+    duration_ms: number;
+    tables_count: number;
+    differing: BackupDifferingTable[];
+    error: string | null;
 }
 
 export type BackupFullStatus = 'uploading' | 'complete' | 'failed';

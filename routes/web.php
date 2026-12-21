@@ -33,6 +33,7 @@ Route::middleware('auth')->group(function () {
         Route::post('/{instance}/backup/disable', [BackupController::class, 'disable'])->name('backup.disable');
         Route::post('/{instance}/backup/now', [BackupController::class, 'now'])->name('backup.now');
         Route::post('/{instance}/backup/apply-config', [BackupController::class, 'applyConfig'])->name('backup.apply-config');
+        Route::post('/{instance}/backup/verify', [BackupController::class, 'verify'])->name('backup.verify');
         Route::post('/{instance}/backup/full-now', [BackupController::class, 'fullNow'])->name('backup.full-now');
         Route::post('/{instance}/backup/shadow/rebuild', [BackupController::class, 'rebuildShadow'])->name('backup.shadow.rebuild');
         Route::post('/{instance}/backup/restores', [BackupController::class, 'createRestore'])->name('backup.restores.store');

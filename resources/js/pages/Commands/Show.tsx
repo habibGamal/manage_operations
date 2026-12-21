@@ -13,6 +13,7 @@ import {
     formatDuration,
     isFinalStatus,
     isHeartbeatStale,
+    issuerText,
     lastSeqOf,
     mergeEvents,
     reduceSteps,
@@ -150,7 +151,7 @@ export default function Show(props: ShowProps) {
                         </div>
                         <p className="text-sm text-muted-foreground">
                             {waitingText(command)}
-                            {command.issued_by ? ` · بطلب من ${command.issued_by}` : ''}
+                            {issuerText(command) ? ` · بطلب ${command.issued_by_label ? '' : 'من '}${issuerText(command)}` : ''}
                             {` · ${formatDateTime(command.issued_at)}`}
                         </p>
                     </div>

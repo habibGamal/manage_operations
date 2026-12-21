@@ -6,6 +6,7 @@ use App\Models\AppInstance;
 use App\Models\BackupFull;
 use App\Models\BackupPiece;
 use App\Models\BackupSetting;
+use App\Models\BackupVerification;
 use Illuminate\Process\PendingProcess;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Process;
@@ -68,6 +69,18 @@ class ShadowDatabase
     public function fail(AppInstance $instance, string $message): void
     {
         $this->save($instance, ['shadow_state' => self::ERROR, 'shadow_error' => mb_substr(trim($message), 0, 1500)]);
+
+        // A check cannot be compared against a broken shadow (agent-protocol 9.1).
+        BackupVerification::query()
+            ->where('app_instance_id', $instance->id)
+            ->where('status', BackupVerification::WAITING)
+            ->update([
+                'status' => BackupVerification::ERROR,
+                'error' => 'قاعدة الظل في حالة خطأ: '.mb_substr(trim($message), 0, 600),
+                'checked_at' => Carbon::now(),
+                'updated_at' => Carbon::now(),
+            ]);
+
         $this->status->publish($instance);
     }
 
@@ -96,7 +109,7 @@ class ShadowDatabase
 
         $drop = $this->process()->run([
             ...$this->client(),
-            '-e', "DROP DATABASE IF EXISTS {$quoted}; CREATE DATABASE {$quoted} CHARACTER SET utf8mb4",
+            '-e', "DROP DATABASE IF EXISTS {$quoted}; CREATE DATABASE {$quoted} ".self::databaseDefaults($full),
         ]);
 
         if ($drop->failed()) {
@@ -161,6 +174,9 @@ class ShadowDatabase
             ->where('binlog_file', $full->binlog_file)
             ->min('seq');
 
+        app(BackupVerifier::class)->expireStale($instance);
+        $waiting = $this->waitingVerifications($instance);
+
         if ($next !== null) {
             $pieces = BackupPiece::query()
                 ->where('app_instance_id', $instance->id)
@@ -170,6 +186,12 @@ class ShadowDatabase
                 ->get();
 
             foreach ($pieces as $piece) {
+                // The comparison of a nightly check happens exactly here: before the piece that starts at
+                // its snapshot_file is applied, under the lock the caller holds (agent-protocol 9.1).
+                if ($waiting !== []) {
+                    $waiting = $this->settleVerifications($instance, $setting, $full, $piece->seq, $waiting);
+                }
+
                 $error = $this->applyPiece($instance, $full, $piece);
 
                 if ($error !== null) {
@@ -186,12 +208,190 @@ class ShadowDatabase
                     'shadow_applied_gtid' => $piece->gtid_to,
                     'shadow_applied_at' => Carbon::now(),
                 ]);
+
+                $next = $piece->seq + 1;
             }
+        }
+
+        // The piece that starts at the snapshot may not be stored yet while everything before it is applied.
+        if ($waiting !== []) {
+            $this->settleVerifications($instance, $setting, $full, $next ?? 0, $waiting);
         }
 
         // Pieces may have arrived while we worked: the live state is derived again below.
         $this->save($instance, ['shadow_state' => self::IN_SYNC, 'shadow_error' => null]);
         $this->status->publish($instance);
+    }
+
+    /** @return list<BackupVerification> */
+    private function waitingVerifications(AppInstance $instance): array
+    {
+        return BackupVerification::query()
+            ->where('app_instance_id', $instance->id)
+            ->where('status', BackupVerification::WAITING)
+            ->orderBy('id')
+            ->get()
+            ->all();
+    }
+
+    /**
+     * Decide for every waiting check whether the shadow is exactly at its snapshot ($nextSeq = the first
+     * piece NOT applied yet) and compare when it is. Returns the checks that keep waiting.
+     *
+     * @param  list<BackupVerification>  $waiting
+     * @return list<BackupVerification>
+     */
+    private function settleVerifications(AppInstance $instance, BackupSetting $setting, BackupFull $full, int $nextSeq, array $waiting): array
+    {
+        /** @var array<string, int> $files binlog_file => seq of the pieces stored in the base copy's epoch */
+        $files = BackupPiece::query()
+            ->where('app_instance_id', $instance->id)
+            ->where('epoch', $full->epoch)
+            ->pluck('seq', 'binlog_file')
+            ->all();
+
+        $remaining = [];
+
+        foreach ($waiting as $check) {
+            $file = $check->snapshot_file;
+
+            if ($check->epoch !== $setting->epoch) {
+                $this->finishVerification($instance, $check, error: 'تغيّرت حقبة النسخ الاحتياطي بعد أخذ لقطة الفحص');
+            } elseif ($check->epoch !== $full->epoch) {
+                $remaining[] = $check; // the shadow still follows an older epoch: a new base copy is coming
+            } elseif (self::compareBinlogFiles($file, $full->binlog_file) < 0) {
+                $this->finishVerification($instance, $check, error: 'لقطة الفحص أقدم من النسخة الكاملة التي بُنيت منها قاعدة الظل');
+            } elseif (isset($files[$file]) && $files[$file] < $nextSeq) {
+                $this->finishVerification($instance, $check, error: 'تجاوزت قاعدة الظل نقطة الفحص قبل أن تتم المقارنة');
+            } elseif ($file === $full->binlog_file || $this->previousFileApplied($file, $files, $nextSeq)) {
+                $this->runComparison($instance, $check);
+            } else {
+                $remaining[] = $check; // the piece before the snapshot is missing or not applied yet
+            }
+        }
+
+        return $remaining;
+    }
+
+    /** Is the piece of the binlog file just before $file stored and already applied? */
+    private function previousFileApplied(string $file, array $files, int $nextSeq): bool
+    {
+        if (preg_match('/^(.*?)(\d+)$/', $file, $m) !== 1 || (int) $m[2] === 0) {
+            return false;
+        }
+
+        $previous = $m[1].str_pad((string) ((int) $m[2] - 1), strlen($m[2]), '0', STR_PAD_LEFT);
+
+        return isset($files[$previous]) && $files[$previous] < $nextSeq;
+    }
+
+    /** Order two binlog file names by their number when they share a prefix, else as strings. */
+    public static function compareBinlogFiles(string $a, string $b): int
+    {
+        if (preg_match('/^(.*?)(\d+)$/', $a, $x) === 1 && preg_match('/^(.*?)(\d+)$/', $b, $y) === 1 && $x[1] === $y[1]) {
+            return (int) $x[2] <=> (int) $y[2];
+        }
+
+        return strcmp($a, $b);
+    }
+
+    /** @param ?list<array<string, mixed>> $differing */
+    private function finishVerification(AppInstance $instance, BackupVerification $check, ?string $error = null, ?array $differing = null): void
+    {
+        $check->update([
+            'status' => $error !== null ? BackupVerification::ERROR : ($differing === [] ? BackupVerification::MATCH : BackupVerification::MISMATCH),
+            'error' => $error !== null ? mb_substr($error, 0, 1500) : null,
+            'differing' => $differing,
+            'checked_at' => Carbon::now(),
+        ]);
+
+        $this->status->publish($instance);
+    }
+
+    private function runComparison(AppInstance $instance, BackupVerification $check): void
+    {
+        try {
+            $shadow = $this->fingerprints($instance);
+        } catch (Throwable $e) {
+            $this->finishVerification($instance, $check, error: 'تعذّر حساب بصمات قاعدة الظل: '.$e->getMessage());
+
+            return;
+        }
+
+        $this->finishVerification($instance, $check, differing: TableFingerprint::compare($check->shop_result ?? [], $shadow));
+    }
+
+    /**
+     * The same per-table fingerprints the agent computes on the shop (see TableFingerprint), over the shadow
+     * database, inside ONE consistent-snapshot transaction.
+     *
+     * @return array<string, array{rows: int, crc: int}>
+     */
+    public function fingerprints(AppInstance $instance): array
+    {
+        $database = self::databaseName($instance);
+
+        $listing = $this->process()->input(
+            'SELECT t.TABLE_NAME, c.COLUMN_NAME, c.DATA_TYPE FROM information_schema.TABLES t '
+            .'JOIN information_schema.COLUMNS c ON c.TABLE_SCHEMA = t.TABLE_SCHEMA AND c.TABLE_NAME = t.TABLE_NAME '
+            ."WHERE t.TABLE_SCHEMA = '{$database}' AND t.TABLE_TYPE = 'BASE TABLE' "
+            .'ORDER BY t.TABLE_NAME, c.ORDINAL_POSITION;'
+        )->run([...$this->client(), '--batch', '--skip-column-names']);
+
+        if ($listing->failed()) {
+            throw new \RuntimeException($this->errorText($listing->errorOutput(), $listing->output()));
+        }
+
+        /** @var array<string, list<array{0: string, 1: string}>> $tables */
+        $tables = [];
+
+        foreach (preg_split('/\r?\n/', trim($listing->output())) ?: [] as $line) {
+            $cells = explode("\t", $line);
+
+            if (count($cells) === 3 && $cells[0] !== '') {
+                $tables[$cells[0]][] = [$cells[1], $cells[2]];
+            }
+        }
+
+        ksort($tables, SORT_STRING);
+
+        if ($tables === []) {
+            return [];
+        }
+
+        $names = array_keys($tables);
+        // The same session rules on every machine: backslash escapes on (the NULL marker is `\N`), UTC for TIMESTAMP columns.
+        $script = "SET SESSION sql_mode = REPLACE(@@sql_mode, 'NO_BACKSLASH_ESCAPES', '');\n"
+            ."SET SESSION time_zone = '+00:00';\n"
+            ."START TRANSACTION WITH CONSISTENT SNAPSHOT;\n";
+
+        foreach ($names as $index => $name) {
+            $script .= TableFingerprint::select($name, $tables[$name], $database, $index).";\n";
+        }
+
+        $script .= "COMMIT;\n";
+
+        $result = $this->process()->input($script)->run([...$this->client(), '--batch', '--skip-column-names']);
+
+        if ($result->failed()) {
+            throw new \RuntimeException($this->errorText($result->errorOutput(), $result->output()));
+        }
+
+        $fingerprints = [];
+
+        foreach (preg_split('/\r?\n/', trim($result->output())) ?: [] as $line) {
+            $cells = explode("\t", $line);
+
+            if (count($cells) === 3 && ctype_digit($cells[0]) && isset($names[(int) $cells[0]])) {
+                $fingerprints[$names[(int) $cells[0]]] = ['rows' => (int) $cells[1], 'crc' => (int) $cells[2]];
+            }
+        }
+
+        if (count($fingerprints) !== count($names)) {
+            throw new \RuntimeException('عدد جداول نتيجة الفحص لا يطابق عدد جداول قاعدة الظل');
+        }
+
+        return $fingerprints;
     }
 
     /**
@@ -324,5 +524,21 @@ class ShadowDatabase
         $text = trim($stderr) !== '' ? $stderr : $stdout;
 
         return mb_substr(trim($text) !== '' ? trim($text) : 'فشل التنفيذ دون رسالة', 0, 1200);
+    }
+
+    /**
+     * Character set clause of the shadow database: the shop database's own defaults (sent with the db
+     * copy), so tables created later without an explicit charset match on both sides; utf8mb4 when unknown.
+     */
+    public static function databaseDefaults(BackupFull $full): string
+    {
+        $charset = (string) $full->db_charset;
+        $collation = (string) $full->db_collation;
+
+        if (preg_match('/^[a-z0-9_]{1,64}$/', $charset) !== 1) {
+            return 'CHARACTER SET utf8mb4';
+        }
+
+        return 'CHARACTER SET '.$charset.(preg_match('/^[a-z0-9_]{1,64}$/', $collation) === 1 ? ' COLLATE '.$collation : '');
     }
 }

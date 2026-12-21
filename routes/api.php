@@ -1,6 +1,7 @@
 <?php
 
 use App\Http\Controllers\Api\Agent\BackupController;
+use App\Http\Controllers\Api\Agent\BackupRequestController;
 use App\Http\Controllers\Api\Agent\CommandController;
 use App\Http\Controllers\Api\Agent\EnrollController;
 use App\Http\Controllers\Api\Agent\HeartbeatController;
@@ -40,6 +41,8 @@ Route::prefix('agent/v1')->name('agent.')->group(function () {
         Route::put('/backup/fulls/{id}/chunks/{n}', [BackupController::class, 'putChunk'])->whereNumber('n')->name('backup.fulls.chunk');
         Route::post('/backup/fulls/{id}/complete', [BackupController::class, 'completeFull'])->name('backup.fulls.complete');
         Route::get('/backup/fulls/{id}', [BackupController::class, 'showFull'])->name('backup.fulls.show');
+        // Requests from the shop's POS through the local agent API (protocol 9.3).
+        Route::post('/backup/requests', BackupRequestController::class)->name('backup.requests');
         Route::get('/backup/restores/{id}/download', [BackupController::class, 'downloadRestore'])->name('backup.restores.download');
     });
 });

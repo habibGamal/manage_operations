@@ -45,6 +45,8 @@ class BackupFullStore
             'binlog_file' => ['nullable', 'string', 'max:128'],
             'binlog_pos' => ['nullable', 'integer', 'min:0'],
             'gtid_pos' => ['nullable', 'string', 'max:512'],
+            'db_charset' => ['nullable', 'string', 'regex:/^[a-z0-9_]{1,64}$/'],
+            'db_collation' => ['nullable', 'string', 'regex:/^[a-z0-9_]{1,64}$/'],
             'made_at' => ['required', 'date'],
         ]);
 
@@ -103,6 +105,8 @@ class BackupFullStore
                 'binlog_file' => $binlogFile,
                 'binlog_pos' => (int) ($input['binlog_pos'] ?? 0),
                 'gtid_pos' => (string) ($input['gtid_pos'] ?? ''),
+                'db_charset' => ($input['db_charset'] ?? '') !== '' ? $input['db_charset'] : null,
+                'db_collation' => ($input['db_collation'] ?? '') !== '' ? $input['db_collation'] : null,
                 'made_at' => Carbon::parse((string) $input['made_at'])->utc(),
                 'last_chunk_at' => Carbon::now(),
             ]);

@@ -18,3 +18,13 @@ Schedule::call(function () {
 
 // Backup retention (agent-protocol 8.6): old copies, pieces nobody needs, stale uploads, restore files.
 Schedule::command('backup:prune')->dailyAt('04:30')->withoutOverlapping();
+
+// Nightly check (agent-protocol 9.1): every shop with an active backup and a shadow database reports table
+// fingerprints; the comparison runs in the shadow apply job. The command waits 12 h for shops that are off at night.
+Schedule::command('backup:verify')
+    ->dailyAt(sprintf('%02d:00', max(0, min(23, (int) config('agent.backup.verify_hour', 2)))))
+    ->timezone('Africa/Cairo')
+    ->withoutOverlapping();
+
+// Backup alerts and their e-mails (agent-protocol 9.4).
+Schedule::command('backup:alerts')->everyFiveMinutes()->withoutOverlapping();
