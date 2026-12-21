@@ -327,8 +327,10 @@ export default function Index({ instances, server_time }: IndexProps) {
     });
 
     const counts = {
-        online: rows.filter((r) => r.agent?.online).length,
-        offline: rows.filter((r) => r.agent && !r.agent.online).length,
+        // A shop counts as connected when its agent is online, or (no agent) when it answered the status check.
+        online: rows.filter((r) => (r.agent ? r.agent.online : r.instance.is_online)).length,
+        offline: rows.filter((r) => r.instance.is_active && (r.agent ? !r.agent.online : !r.instance.is_online && r.instance.last_ping_at !== null))
+            .length,
         attention: rows.filter((r) => r.health.tone === 'bad' || r.health.tone === 'warn').length,
         noAgent: rows.filter((r) => !r.agent).length,
     };
